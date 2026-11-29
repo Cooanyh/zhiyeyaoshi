@@ -2,6 +2,13 @@
 
 本仓库维护两个平台的独立用户脚本，支持 ScriptCat（脚本猫）和 Tampermonkey。请按实际进入的学习平台选择安装，详细教程分别维护在各自的说明文档中。
 
+> [!TIP]
+> ### 📱 手机党专属福利：「易药师」Android 独立 App 现已发布！
+> 无需安装浏览器扩展、无需电脑挂机，内置 **全能自动托管 · 本地题库+AI联网答题 · 离线刷题 · 多账号切换 · 后台保活 · 学时PDF导出**。
+>
+> [![立即下载易药师](https://img.shields.io/badge/🌿_点击前往_易药师官方下载页-v0.1.0_正式版-059669?style=for-the-badge&logo=android&logoColor=white)](https://static.coren.xin/software/yipharm/index.html)
+> [![APK直链](https://img.shields.io/badge/⚡_APK_高速直链下载-Android_8.0+-10B981?style=for-the-badge)](https://static.coren.xin/software/update/yipharm/yipharm-v0.1.0.apk)
+
 **主脚本**
 
 [![主脚本 近24小时安装](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fscriptcat.org%2Fapi%2Fv2%2Fscripts%2F3660&query=%24.data.today_install&label=%E8%BF%9124%E5%B0%8F%E6%97%B6%E5%AE%89%E8%A3%85&color=brightgreen&style=flat&cacheSeconds=300)](https://scriptcat.org/zh-CN/script-show-page/3660) [![主脚本 总安装](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fscriptcat.org%2Fapi%2Fv2%2Fscripts%2F3660&query=%24.data.total_install&label=%E6%80%BB%E5%AE%89%E8%A3%85&color=brightgreen&style=flat&cacheSeconds=300)](https://scriptcat.org/zh-CN/script-show-page/3660) [![主脚本 脚本猫版本](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fscriptcat.org%2Fapi%2Fv2%2Fscripts%2F3660&query=%24.data.script.version&label=%E8%84%9A%E6%9C%AC%E7%8C%AB%E7%89%88%E6%9C%AC&color=5967bf&style=flat&cacheSeconds=300)](https://scriptcat.org/zh-CN/script-show-page/3660)

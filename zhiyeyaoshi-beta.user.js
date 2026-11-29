@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         四川省执业药师继续教育（Beta 测试版）
 // @namespace    http://tampermonkey.net/
-// @version      1.4.0-beta.2
+// @version      1.4.0-beta.4
 // @description  【Beta 测试版】四川省执业药师继续教育助手：视频与文章倍速、后台任务、全能托管、AI 答题纠错及异常提醒。
 // @author       Coren
-// @downloadURL  https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.2/zhiyeyaoshi-beta.user.js
-// @updateURL    https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.2/zhiyeyaoshi-beta.user.js
+// @downloadURL  https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js
+// @updateURL    https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js
 // @match        https://www.sclpa.cn/*
 // @match        https://zyys.ihehang.com/*
 // @grant        GM_xmlhttpRequest
@@ -23,13 +23,28 @@
 // ==/UserScript==
 
 // Script execution starts here. This log should appear first in console if script loads.
-console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
+console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
 
 (function() {
     'use strict';
 
     if (window.__sclpaScriptInstance) return;
-    window.__sclpaScriptInstance = { version: '1.4.0-beta.2' };
+    window.__sclpaScriptInstance = { version: '1.4.0-beta.4' };
+
+    // Prefer constructed sheets: page CSP may reject both <style> and style attributes.
+    // The manager API remains the fallback on browsers without constructed stylesheet support.
+    function installUiStyle(css) {
+        if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document &&
+            typeof CSSStyleSheet.prototype.replaceSync === 'function') {
+            try {
+                const sheet = new CSSStyleSheet();
+                sheet.replaceSync(css);
+                document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                return;
+            } catch (_) { /* Fall back to the script manager's privileged stylesheet API. */ }
+        }
+        GM_addStyle(css);
+    }
 
     const debugEnabled = GM_getValue('sclpa_debug', false);
     const debugLog = (...args) => { if (debugEnabled) console.debug(...args); };
@@ -391,7 +406,8 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
             entries.push(['FORMAT.txt','格式：sclpa-question-bank，version：1。根文件question-bank.json可重新导入。\nquestions为题目数组：section板块、exam测试名、title题干、type(single/multiple/unknown)、options([{label:"A",text:"选项内容"}])、answer(["A"])、status(confirmed/unresolved/conflict)、source(platform/import)。\n导入时不依赖目录、板块或测试名匹配；缺省板块/测试名分别为导入题库/未命名测试。未得出用answer:[]、status:"unresolved"。确认答案必须与选项标签对应，导入答案统一视为导入提供。\n导入JSON最多8 MiB、5000题；ZIP最多32 MiB。支持本脚本导出ZIP、标准存储/Deflate ZIP；不执行导入HTML或脚本。']);
             return zip(entries);
         }
-        function installStyle(){if(document.getElementById('sclpa-bank-style'))return;const style=document.createElement('style');style.id='sclpa-bank-style';style.textContent=css;document.head.append(style);}
+        let styleInstalled=false;
+        function installStyle(){if(styleInstalled)return;installUiStyle(css);styleInstalled=true;}
         function node(tag,content,className){const n=document.createElement(tag);if(content!==undefined)n.textContent=content;if(className)n.className=className;return n;}
         function button(label,callback){const b=node('button',label);b.type='button';b.onclick=callback;return b;}
         function close(){if(!modal)return;modal.remove();modal=null;previousFocus?.focus?.({preventScroll:true});previousFocus=null;}
@@ -446,7 +462,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
             const settings=panel.querySelector('#tab-settings');if(!settings||settings.querySelector('#sqb-record-toggle'))return;
             const section=node('div',undefined,'panel-section'),heading=node('div','本地题库','section-title'),label=node('label'),checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.id='sqb-record-toggle';checkbox.checked=enabled();label.append(checkbox,document.createTextNode(' 自动保存做过的题目与已确认答案'));
             checkbox.onchange=()=>{if(checkbox.checked&&GM_getValue(INTRO,false)!==true){checkbox.checked=false;introduction();return;}GM_setValue(ENABLED,checkbox.checked);if(!checkbox.checked)flush();};
-            const actions=node('div');actions.className='sqb-actions';actions.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:10px';actions.append(button('预览题库',open),button('导出 ZIP',()=>firstUse(download)),button('导入题库',()=>firstUse(()=>chooseFile())));
+            const actions=node('div');actions.className='sqb-actions';actions.style.display='flex';actions.style.gap='8px';actions.style.flexWrap='wrap';actions.style.marginTop='10px';actions.append(button('预览题库',open),button('导出 ZIP',()=>firstUse(download)),button('导入题库',()=>firstUse(()=>chooseFile())));
             section.append(heading,label,node('p','默认关闭；未确认答案显示“未得出”。导入题库可独立用于自动答题检索。','sqb-meta'),actions,node('div','','sqb-meta'));section.lastChild.id='sqb-status';settings.append(section);
         }
         window.addEventListener('pagehide',flush);
@@ -1412,7 +1428,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
             const close = document.createElement('button');
             close.type = 'button';
             close.textContent = '我知道了';
-            close.style.cssText = 'margin-top:10px;padding:6px 12px;cursor:pointer;';
+            close.style.marginTop = '10px'; close.style.padding = '6px 12px'; close.style.cursor = 'pointer';
             close.onclick = () => dismissAutomationNotice(state);
             notice.appendChild(close);
         } else if (automationNoticeTimer === null) {
@@ -1614,6 +1630,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
         const heading = document.createElement('h2'); heading.id = 'sclpa-release-title'; heading.tabIndex = -1; heading.autofocus = true; heading.textContent = backgroundSetup ? '后台学习前，请先完成防冻结设置' : 'Beta 新功能与更新';
         const intro = document.createElement('p'); intro.textContent = backgroundSetup ? '首次使用提醒 · 请阅读后点击“我知道了”' : '当前版本 ' + window.__sclpaScriptInstance.version + ' · 自 Beta 以来的主要改进'; const header=document.createElement('header');header.className='sclpa-release-header';header.append(heading,intro);const body=document.createElement('div');body.className='sclpa-release-body';dialog.append(header,body);
         const notes = [
+            ['面板空白与 CSP 兼容','隔离标签内容类名，使用 hidden 切换并重置滚动位置；样式兼容严格 CSP，移除 UI 内联样式属性。'],
             ['更易用的悬浮面板','学习、设置、帮助重新分组；折叠后保留运行状态和启停按钮，记住位置与折叠状态，支持恢复位置、触屏拖动和脱敏诊断。'],
             ['后台调度与全能托管','依次处理专业视频、公需视频、公需文章与两类考试；折叠界面仍继续运行，暂停和完成后释放保活资源。后台锁不保证阻止所有浏览器冻结或系统休眠。'],
             ['视频加载与文章倍速','修复公需视频反复返回；加载失败有限恢复并跳过，保留未完成。视频与文章首次默认 6 倍，保留已有倍率设置；等待平台确认完成，冻结期间不补算阅读时长。'],
@@ -1627,7 +1644,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
         dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus({preventScroll:true});if(backgroundSetup)showFeatureAnnouncement();},{once:true});
         if(backgroundSetup)dialog.addEventListener('cancel',event=>event.preventDefault());
         dialog.addEventListener('click',event=>{if(backgroundSetup || event.target!==dialog)return;const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();});
-        const topClose=document.createElement('button');topClose.type='button';topClose.textContent='×';topClose.setAttribute('aria-label','关闭更新说明');topClose.style.cssText='float:right;padding:0 10px;background:transparent;color:#176b60;font-size:24px';topClose.onclick=()=>dialog.close();if(!backgroundSetup)header.prepend(topClose);
+        const topClose=document.createElement('button');topClose.type='button';topClose.textContent='×';topClose.setAttribute('aria-label','关闭更新说明');Object.assign(topClose.style,{float:'right',padding:'0 10px',background:'transparent',color:'#176b60',fontSize:'24px'});topClose.onclick=()=>dialog.close();if(!backgroundSetup)header.prepend(topClose);
         document.body.append(dialog);dialog.showModal();heading.focus({preventScroll:true});body.scrollTop=0;
     }
 
@@ -1673,12 +1690,13 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
         debugLog('[Script] Attempting to create Modern Mode Switcher Panel...');
 
         try {
-            GM_addStyle(`
+            installUiStyle(`
 #mode-switcher-panel{--ink:#203347;--muted:#65788a;--line:#dbe3e9;--accent:#176b60;position:fixed;right:16px;bottom:16px;width:480px;height:560px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);display:flex;flex-direction:column;background:#f4f7f8;color:var(--ink);border:1px solid #cedae0;border-radius:16px;box-shadow:0 12px 42px #16304726;z-index:2147483600;font:13px/1.55 'Segoe UI','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box}
+#mode-switcher-panel .sclpa-notification-test{margin-top:10px}#ai-helper-panel [hidden]{display:none!important}#ai-helper-panel .sclpa-ai-placeholder{color:#999}#ai-helper-panel .sclpa-ai-error{color:#dc3545}
 #mode-switcher-panel *{box-sizing:border-box}#mode-switcher-panel button,#mode-switcher-panel input,#mode-switcher-panel select{font:inherit}#mode-switcher-panel button{cursor:pointer}#mode-switcher-panel button:focus-visible,#mode-switcher-panel input:focus-visible,#mode-switcher-panel select:focus-visible{outline:2px solid #218477;outline-offset:2px}
 #mode-switcher-header{display:flex;align-items:center;gap:10px;padding:14px 16px;background:#e7efed;cursor:move;touch-action:none;flex:none;border-bottom:1px solid var(--line)}#mode-switcher-header .sclpa-brand{flex:1;min-width:0}#mode-switcher-header h3{margin:0;font-size:16px;letter-spacing:.02em}#mode-switcher-header small{color:#58736d;font-size:11px}#mode-switcher-header button{border:0;border-radius:8px;background:#ffffffc9;color:var(--ink);min-width:44px;height:36px;padding:0 10px;flex:none;white-space:nowrap;cursor:pointer}#mode-switcher-header button:hover{background:#fff}
 #mode-switcher-panel #compact-runtime-state{display:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:#32665c}#mode-switcher-panel #compact-service-btn{display:none}#mode-switcher-tabs{display:flex;gap:4px;padding:7px;background:#fff;border-bottom:1px solid var(--line);flex:none}#mode-switcher-panel .tab-btn{flex:1;border:0;border-radius:8px;padding:8px;background:transparent;color:var(--muted);font-weight:600}#mode-switcher-panel .tab-btn.active{color:var(--accent);background:#e8f3ef}
-#mode-switcher-content{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;padding:14px;scrollbar-width:thin}#mode-switcher-panel .tab-content{display:none}#mode-switcher-panel .tab-content.active{display:block}#mode-switcher-panel .panel-section{background:#fff;border:1px solid var(--line);border-radius:11px;padding:13px;margin:0 0 12px}#mode-switcher-panel .section-title{font-size:13px;font-weight:700;margin:0 0 10px}#mode-switcher-panel .sclpa-hint{color:var(--muted);font-size:11px;margin:7px 0 0}#mode-switcher-panel .status-indicator{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-weight:600}#mode-switcher-panel .status-dot{width:8px;height:8px;border-radius:50%;background:#8796a0;flex:none}#mode-switcher-panel .status-dot.active{background:#1d8b62}#mode-switcher-panel .status-dot.paused{background:#c7832a}#mode-switcher-panel .panel-btn{display:block;width:100%;border:0;border-radius:8px;padding:10px 12px;font-weight:600;background:var(--accent);color:#fff}#mode-switcher-panel .service-btn-active{background:#e9efed;color:#31564d}#mode-switcher-panel .service-btn-paused{background:var(--accent);color:#fff}
+#mode-switcher-content{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;padding:14px;scrollbar-width:thin}#mode-switcher-panel .sclpa-tab-pane{display:block}#mode-switcher-panel .sclpa-tab-pane[hidden]{display:none!important}#mode-switcher-panel .panel-section{background:#fff;border:1px solid var(--line);border-radius:11px;padding:13px;margin:0 0 12px}#mode-switcher-panel .section-title{font-size:13px;font-weight:700;margin:0 0 10px}#mode-switcher-panel .sclpa-hint{color:var(--muted);font-size:11px;margin:7px 0 0}#mode-switcher-panel .status-indicator{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-weight:600}#mode-switcher-panel .status-dot{width:8px;height:8px;border-radius:50%;background:#8796a0;flex:none}#mode-switcher-panel .status-dot.active{background:#1d8b62}#mode-switcher-panel .status-dot.paused{background:#c7832a}#mode-switcher-panel .panel-btn{display:block;width:100%;border:0;border-radius:8px;padding:10px 12px;font-weight:600;background:var(--accent);color:#fff}#mode-switcher-panel .service-btn-active{background:#e9efed;color:#31564d}#mode-switcher-panel .service-btn-paused{background:var(--accent);color:#fff}
 #mode-switcher-panel .nav-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}#mode-switcher-panel .nav-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:9px;padding:11px 12px;min-height:42px}#mode-switcher-panel .nav-btn:hover{border-color:#619b8e;background:#f4faf7}#mode-switcher-panel .nav-btn-arrow{color:#78968e}#mode-switcher-panel #nav-all-in-one-btn{background:#176b60;color:#fff;border:0;font-weight:700}#mode-switcher-panel #nav-all-in-one-btn .nav-btn-arrow{color:#d3eee3}#mode-switcher-panel .setting-row{margin:10px 0}#mode-switcher-panel .setting-row label{display:block;font-weight:600;margin:0 0 7px}#mode-switcher-panel .speed-slider-container{display:flex;gap:10px;align-items:center}#mode-switcher-panel #speed-slider{flex:1;min-width:0;accent-color:var(--accent)}#mode-switcher-panel #speed-display{font-weight:700;min-width:40px;color:var(--accent)}#mode-switcher-panel .api-key-input{width:100%;min-width:0;border:1px solid #c9d6dc;border-radius:7px;background:#fff;color:var(--ink);padding:9px;box-sizing:border-box}#mode-switcher-panel .api-key-status{padding:9px;margin-top:8px;font-size:11px;border-radius:7px;overflow-wrap:anywhere}#mode-switcher-panel .api-key-status.configured{background:#e7f3e9;color:#276138}#mode-switcher-panel .api-key-status.not-configured{background:#f3f1e8;color:#796a3a}#mode-switcher-panel .sqb-meta{font-size:11px;color:var(--muted)}#mode-switcher-panel .sqb-actions button,#mode-switcher-panel .sclpa-small-btn{border:1px solid var(--line);background:#fff;color:var(--accent);border-radius:7px;padding:7px 10px}
 #mode-switcher-panel .sclpa-guide{border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:9px;padding:0 12px}#mode-switcher-panel .sclpa-guide summary{font-weight:600;padding:12px 0;cursor:pointer;color:var(--ink)}#mode-switcher-panel .sclpa-guide p,#mode-switcher-panel .sclpa-guide li{color:#506476;margin:7px 0}#mode-switcher-panel .sclpa-guide ol,#mode-switcher-panel .sclpa-guide ul{padding-left:20px;margin:0 0 12px}#mode-switcher-panel a{color:var(--accent)}#mode-switcher-panel .sclpa-help-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}#mode-switcher-panel .sclpa-footer{padding:9px 14px;background:#edf2f3;border-top:1px solid var(--line);font-size:10px;color:var(--muted);flex:none}
 #mode-switcher-panel.collapsed{width:320px;height:72px}#mode-switcher-panel.collapsed #panel-reset-position{display:none}#mode-switcher-panel.collapsed #mode-switcher-tabs,#mode-switcher-panel.collapsed #mode-switcher-content,#mode-switcher-panel.collapsed .sclpa-footer,#mode-switcher-panel.collapsed .sclpa-brand small{display:none}#mode-switcher-panel.collapsed #compact-runtime-state{display:block}#mode-switcher-panel.collapsed #compact-service-btn{display:block;width:auto;font-size:11px}#mode-switcher-panel.collapsed #mode-switcher-header h3{font-size:13px}#mode-switcher-panel.collapsed #mode-switcher-header{border:0;padding:10px 12px;height:100%}
@@ -1696,17 +1714,17 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
 <div id="mode-switcher-header"><div class="sclpa-brand"><h3>执业药师助手</h3><small>Beta · 继续教育学习工具</small><span id="compact-runtime-state" role="status"></span></div><button type="button" id="compact-service-btn" aria-label="暂停服务">暂停</button><button type="button" id="panel-reset-position" aria-label="恢复面板位置" title="恢复右下角位置">恢复位置</button><button type="button" id="mode-switcher-toggle-collapse" aria-label="折叠面板" aria-expanded="true" aria-controls="mode-switcher-content">收起</button></div>
 <div id="mode-switcher-tabs" role="tablist" aria-label="助手功能"><button type="button" class="tab-btn active" data-tab="control" role="tab" aria-selected="true" aria-controls="tab-control">学习</button><button type="button" class="tab-btn" data-tab="settings" tabindex="-1" role="tab" aria-selected="false" aria-controls="tab-settings">设置</button><button type="button" class="tab-btn" data-tab="tutorial" tabindex="-1" role="tab" aria-selected="false" aria-controls="tab-tutorial">帮助</button></div>
 <div id="mode-switcher-content">
-<div class="tab-content active" id="tab-control" role="tabpanel">
+<div class="sclpa-tab-pane" id="tab-control" role="tabpanel">
  <div class="panel-section"><div class="status-indicator"><span class="status-dot" id="status-dot"></span><span id="status-text" role="status">服务运行中</span></div><button type="button" id="service-toggle-btn" class="panel-btn"></button><p class="sclpa-hint" id="current-task-summary">等待学习页面</p></div>
  <div class="panel-section"><div class="section-title">按顺序处理全部任务</div><button type="button" id="nav-all-in-one-btn" class="nav-btn"><span class="nav-btn-text">全能托管</span><span class="nav-btn-arrow">→</span></button><p class="sclpa-hint">专业视频 → 公需视频 → 公需文章 → 两类考试。完成后自动停止，请核对平台记录。</p></div>
  <div class="panel-section"><div class="section-title">只处理一个板块</div><div class="nav-grid"><button type="button" id="nav-specialized-btn" class="nav-btn"><span class="nav-btn-text">专业视频</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-public-video-btn" class="nav-btn"><span class="nav-btn-text">公需视频</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-public-article-btn" class="nav-btn"><span class="nav-btn-text">公需文章</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-specialized-exam-btn" class="nav-btn"><span class="nav-btn-text">专业考试</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-public-exam-btn" class="nav-btn"><span class="nav-btn-text">公需考试</span><span class="nav-btn-arrow">→</span></button><button type="button" id="open-ai-helper-btn" class="nav-btn"><span class="nav-btn-text">手动提问</span><span class="nav-btn-arrow">↗</span></button></div><p class="sclpa-hint">手动切换学习板块会结束全能托管；服务启停单独控制。</p></div>
 </div>
-<div class="tab-content" id="tab-settings" role="tabpanel">
+<div class="sclpa-tab-pane" hidden id="tab-settings" role="tabpanel">
  <div class="panel-section"><div class="section-title">学习与考试</div><div class="setting-row"><label for="speed-slider">学习倍速 · 视频与文章</label><div class="speed-slider-container"><input type="range" id="speed-slider" min="1" max="16" step="0.5" value="${currentPlaybackRate}"><span id="speed-display">${currentPlaybackRate}x</span></div><p class="sclpa-hint">首次默认 6 倍，可调 1–16 倍；以平台保存的进度为准。</p></div><div class="setting-row"><label for="exam-retry-input">考试失败后的重试次数</label><input type="number" id="exam-retry-input" class="api-key-input" min="0" max="3" step="1" value="${normalizeExamRetryLimit(GM_getValue('sclpa_exam_max_retries', 3))}"><p class="sclpa-hint">0 次跳过重试，最多 3 次；纠错会携带本轮累计错误答案。</p></div></div>
  <div class="panel-section"><div class="section-title">AI 答题</div><div class="setting-row"><label for="api-key-input">DeepSeek API Key</label><input type="password" id="api-key-input" class="api-key-input" placeholder="请输入您的 API Key" autocomplete="off" spellcheck="false" value=""><div id="api-key-status" role="status" aria-live="polite" class="api-key-status not-configured">未配置 API Key</div></div><button type="button" id="api-key-save-btn" class="panel-btn">保存并检测</button><div class="setting-row"><label for="ai-model-select">答题模型</label><select id="ai-model-select" class="api-key-input" disabled></select><p class="sclpa-hint">默认 deepseek-flash；输入 Key 后自动获取模型，选择后立即用于后续答题。</p></div></div>
- <div class="panel-section" id="sclpa-background-settings"><div class="section-title">后台与提醒</div><div id="runtime-keep-awake-status" class="sclpa-hint" role="status">尝试保活</div><p class="sclpa-hint">运行时尝试保活，暂停即释放。面板折叠不会暂停任务；系统休眠仍可能中断。</p><button type="button" id="test-background-notification-btn" class="sclpa-small-btn" style="margin-top:10px">测试桌面通知</button><p class="sclpa-hint">异常页面提醒不受折叠影响。桌面横幅需浏览器或脚本管理器及系统允许通知。</p></div>
+ <div class="panel-section" id="sclpa-background-settings"><div class="section-title">后台与提醒</div><div id="runtime-keep-awake-status" class="sclpa-hint" role="status">尝试保活</div><p class="sclpa-hint">运行时尝试保活，暂停即释放。面板折叠不会暂停任务；系统休眠仍可能中断。</p><button type="button" id="test-background-notification-btn" class="sclpa-small-btn sclpa-notification-test">测试桌面通知</button><p class="sclpa-hint">异常页面提醒不受折叠影响。桌面横幅需浏览器或脚本管理器及系统允许通知。</p></div>
 </div>
-<div class="tab-content" id="tab-tutorial" role="tabpanel">
+<div class="sclpa-tab-pane" hidden id="tab-tutorial" role="tabpanel">
  <div class="sclpa-help-actions"><button type="button" id="show-release-notes-btn" class="sclpa-small-btn">查看新功能</button><button type="button" id="copy-diagnostics-btn" class="sclpa-small-btn">复制脱敏诊断</button></div>
  <details class="sclpa-guide" open><summary>第一次使用 · 三步开始</summary><ol><li>登录学习平台，选择年度并进入学习页面，确认助手显示“服务运行中”。</li><li>在“设置”调整学习倍速；需要 AI 答题时填入自己的 Key，检测后保存。</li><li>回到“学习”，选择“全能托管”或单个板块。可随时暂停，折叠面板也会继续运行。</li></ol></details>
  <details class="sclpa-guide"><summary>全能托管与手动切换</summary><p>按专业视频、公需视频、公需文章、专业考试、公需考试依次处理。当前板块确认无待处理任务后再前进；结束会停止服务。手动选择板块会结束全能托管，不会替你开启暂停的服务。</p><p>遇到登录失效、验证码或持续异常时，根据页面提醒处理，最后核对平台记录。</p></details>
@@ -1734,17 +1752,17 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
 
             // Tab switching functionality
             const tabBtns = panel.querySelectorAll('.tab-btn');
-            const tabContents = panel.querySelectorAll('.tab-content');
+            const tabContents = panel.querySelectorAll('.sclpa-tab-pane');
             
             tabBtns.forEach(btn => {
                 btn.onclick = () => {
                     const targetTab = btn.dataset.tab;
                     
                     tabBtns.forEach(b => { b.classList.remove('active'); b.setAttribute('aria-selected','false'); b.tabIndex=-1; });
-                    tabContents.forEach(c => c.classList.remove('active'));
+                    tabContents.forEach(c => { c.hidden = c.id !== `tab-${targetTab}`; });
                     
                     btn.classList.add('active'); btn.setAttribute('aria-selected','true'); btn.tabIndex=0;
-                    document.getElementById(`tab-${targetTab}`).classList.add('active');
+                    panel.querySelector('#mode-switcher-content').scrollTop = 0;
                 };
             });
 
@@ -1914,7 +1932,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
 
         try {
             if (!isAiStyleInstalled) {
-            GM_addStyle(`
+            installUiStyle(`
                 /* AI Helper Panel - Fluent Design */
                 #ai-helper-panel {
                     position: fixed;
@@ -2153,7 +2171,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
                 </div>
                 <div id="ai-helper-content">
                     <textarea id="ai-helper-textarea" placeholder="💡 输入您的问题...&#10;&#10;示例：复制所有考试题目及选项，AI将自动分析并给出答案"></textarea>
-                    <div id="ai-key-warning" style="display: none;">
+                    <div id="ai-key-warning" hidden>
                         ⚠️ 请先在控制面板的"设置"标签页中配置您的 DeepSeek API Key
                     </div>
                     <button id="ai-helper-submit-btn">
@@ -2162,7 +2180,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
                     </button>
                     <div class="ai-result-label">💬 AI 回答：</div>
                     <div id="ai-helper-result">
-                        <span style="color: #999;">请在上方输入您的问题...</span>
+                        <span class="sclpa-ai-placeholder">请在上方输入您的问题...</span>
                     </div>
                 </div>
             `;
@@ -2196,7 +2214,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
             
             if (keyWarning && submitBtn) {
                 if (!isApiKeyConfigured) {
-                    keyWarning.style.display = 'block';
+                    keyWarning.hidden = false;
                     submitBtn.disabled = true;
                 }
             }
@@ -2211,11 +2229,11 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
                 submitBtn.onclick = async () => {
                     const question = textarea.value.trim();
                     if (!question) { 
-                        resultDiv.innerHTML = '<span style="color: #dc3545;">❌ 错误：问题不能为空！</span>'; 
+                        resultDiv.innerHTML = '<span class="sclpa-ai-error">❌ 错误：问题不能为空！</span>';
                         return; 
                     }
                     if (!CONFIG.AI_API_SETTINGS.API_KEY || CONFIG.AI_API_SETTINGS.API_KEY.includes('请在此处')) {
-                        resultDiv.innerHTML = '<span style="color: #dc3545;">❌ 错误：请先在控制面板中设置您的 DeepSeek API Key！</span>';
+                        resultDiv.innerHTML = '<span class="sclpa-ai-error">❌ 错误：请先在控制面板中设置您的 DeepSeek API Key！</span>';
                         return;
                     }
 
@@ -2339,7 +2357,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
             input.value='';input.placeholder='API Key 已配置；输入新 Key 可替换';
             if(changed){aiModel='deepseek-flash';GM_setValue('sclpa_deepseek_model',aiModel);}
             const submit=document.getElementById('ai-helper-submit-btn');if(submit)submit.disabled=false;
-            const warning=document.getElementById('ai-key-warning');if(warning)warning.style.display='none';
+            const warning=document.getElementById('ai-key-warning');if(warning)warning.hidden=true;
             if(detectedKey===key&&models.length)applyModel();
             schedule(true);
         };
@@ -3744,7 +3762,7 @@ console.info('[执业药师] Beta 1.4.0-beta.2 已加载');
      * Start the script
      */
     function startScript() {
-        debugLog(`[Script] Sichuan Licensed Pharmacist Continuing Education (v1.4.0-beta.2) started.`);
+        debugLog(`[Script] Sichuan Licensed Pharmacist Continuing Education (v1.4.0-beta.4) started.`);
         debugLog(`[Script] Service status: ${isServiceActive ? 'Running' : 'Paused'} | Current speed: ${currentPlaybackRate}x`);
         currentPageHash = window.location.hash;
         currentNavContext = GM_getValue('sclpa_nav_context', ''); // Load initial navigation context

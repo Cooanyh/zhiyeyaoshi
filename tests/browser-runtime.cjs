@@ -184,9 +184,9 @@ window.GM_xmlhttpRequest = options => { options.onload({status: 200, responseTex
     assert.ok(narrowPanel.x >= 0 && narrowPanel.x+narrowPanel.width <= 390, 'AI panel must remain in a narrow viewport');
     await page.setViewportSize({width:900,height:900});
     assert.equal(await page.locator('#ai-helper-submit-btn').isDisabled(), true);
-    const stylesBefore = await page.locator('style').count();
+    const stylesBefore = await page.evaluate(()=>document.querySelectorAll('style').length+document.adoptedStyleSheets.length);
     for (let i=0;i<30;i++) await page.evaluate(() => testRuntime.helper());
-    assert.equal(await page.locator('style').count(), stylesBefore, 'exam re-entry must not append duplicate CSS');
+    assert.equal(await page.evaluate(()=>document.querySelectorAll('style').length+document.adoptedStyleSheets.length), stylesBefore, 'exam re-entry must not append duplicate CSS');
     await page.locator('#api-key-input').evaluate(e=>{e.value='synthetic-test-key';});
     await page.locator('#api-key-save-btn').evaluate(e=>e.click());
     assert.equal(await page.locator('#ai-helper-submit-btn').isDisabled(), false);

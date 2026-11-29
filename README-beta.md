@@ -1,9 +1,9 @@
-# 四川省执业药师继续教育 · 1.4.0-beta.2
+# 四川省执业药师继续教育 · 1.4.0-beta.4
 
 适用于 `www.sclpa.cn` 与 `zyys.ihehang.com`，提供课程导航、视频播放控制、文章完成状态检测和 AI 答题辅助。支持 ScriptCat（脚本猫）和 Tampermonkey。
 
 
-[安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.2/zhiyeyaoshi-beta.user.js) · [问题反馈](https://github.com/Cooanyh/zhiyeyaoshi/issues)
+[安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js) · [问题反馈](https://github.com/Cooanyh/zhiyeyaoshi/issues)
 
 课程和考试流程适配 `zyys.ihehang.com`，入口为[四川省执业药师继续教育网站](https://www.sclpa.cn/Default.aspx)。
 
@@ -39,7 +39,7 @@
 
 ### 2. 安装对应脚本
 
-- [GitHub：安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.2/zhiyeyaoshi-beta.user.js)
+- [GitHub：安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js)
 
 点击安装链接，在脚本管理器中确认安装，然后刷新学习页面。若浏览器只显示源码，可将完整代码复制到脚本管理器新建的脚本中并保存。
 
@@ -87,11 +87,23 @@
 - 不要将真实 API Key 写入源码、提交到仓库或附在反馈截图中。
 - 如需更换服务商或模型，请参考[更换 AI 模型教程](https://p.kdocs.cn/s/HNQBR5RAACAEW)。
 
+## 本次更新
+
+- **面板显示**：标签内容使用独立类名与显式显隐状态，避免站点通用标签样式使内容区空白；切换后回到内容顶部。
+- **CSP 兼容**：优先使用构造样式表，不支持时使用脚本管理器接口；移除界面内联样式属性，覆盖设置、AI 助手、题库与更新说明。
+- **发布范围**：基于已发布的 beta.2，仅合入本次界面兼容修复；项目实验版 beta.3 的其他流程调整未并入本次发布。
+
 ## 常见问题
 
 ### 控制面板没有出现
 
 确认当前网站属于脚本匹配范围、脚本管理器及脚本已启用，然后刷新页面。进入金航联平台时，应安装对应的金航联脚本。若仍无面板，请在浏览器控制台查看报错并提交反馈。
+
+### 面板有标题和标签，但内容空白
+
+安装本页 beta.4 后刷新页面，并确认正式版、旧 Beta 和本地实验版只启用一个。该版本针对严格 CSP 与站点标签样式冲突进行了修复。若仍出现空白，请附脚本版本、浏览器及脚本管理器版本和脱敏截图反馈。
+
+原站 `tab2.js` 的空元素异常可能独立存在，不能仅凭该报错判断助手已修复或仍异常。
 
 ### 视频仍然是 1 倍速
 
@@ -135,9 +147,9 @@ AI 答案可能出错，自动纠错不保证通过考试。请核对平台结�
 - 支持导入同格式的 JSON 或 ZIP。导入检索不要求板块和测试名称对应，按题干及完整选项匹配，选项重排会重新映射答案；冲突和未得出的答案不会用于自动答题，未命中的题交给 AI。
 - 保存开关关闭时，已有题库仍可检索、预览、导入和导出。题库保存在当前脚本管理器中，不包含账号、密钥或请求记录；清理管理器或更换浏览器前请先导出备份。
 
-最多 5000 题、JSON 8 MiB；预览每页 40 题。导入数据和题目答案仍需自行核对。详见[题库格式说明](https://github.com/Cooanyh/zhiyeyaoshi/blob/beta/1.4.0-beta.2/doc/QUESTION_BANK.md)。
+最多 5000 题、JSON 8 MiB；预览每页 40 题。导入数据和题目答案仍需自行核对。详见[题库格式说明](https://github.com/Cooanyh/zhiyeyaoshi/blob/beta/1.4.0-beta.4/doc/QUESTION_BANK.md)。
 
-## 测试版更新：1.4.0-beta.2
+## 此前测试版更新：1.4.0-beta.2
 
 - 首次学习默认 6 倍速，保留已有设置；更新过时的默认值与按钮说明。
 - 已保存 Key 不回填页面，保存后清空；输入框留空时可使用已保存 Key 重新检测模型。

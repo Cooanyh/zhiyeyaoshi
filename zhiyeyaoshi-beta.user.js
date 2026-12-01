@@ -1,11 +1,9 @@
 // ==UserScript==
-// @name         四川省执业药师继续教育（Beta 测试版）
+// @name         四川省执业药师继续教育
 // @namespace    http://tampermonkey.net/
-// @version      1.4.0-beta.4
-// @description  【Beta 测试版】四川省执业药师继续教育助手：视频与文章倍速、后台任务、全能托管、AI 答题纠错及异常提醒。
+// @version      1.4.0-beta.5
+// @description  【Beta 测试版】四川省执业药师继续教育助手：视频与文章倍速、后台任务、全能托管、多模型 AI 答题与错题联网纠错、错答持久化题库及异常提醒。
 // @author       Coren
-// @downloadURL  https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js
-// @updateURL    https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js
 // @match        https://www.sclpa.cn/*
 // @match        https://zyys.ihehang.com/*
 // @grant        GM_xmlhttpRequest
@@ -15,7 +13,14 @@
 // @grant        GM_notification
 // @grant        GM_setValue
 // @connect      api.deepseek.com
+// @connect      api.openai.com
+// @connect      generativelanguage.googleapis.com
+// @connect      api.siliconflow.cn
+// @connect      ark.cn-beijing.volces.com
+// @connect      api.anthropic.com
+// @connect      m.so.com
 // @connect      self
+// @connect      *
 // @inject-into  page
 // @run-at       document-start
 // @license CC BY-NC-SA 4.0
@@ -23,13 +28,13 @@
 // ==/UserScript==
 
 // Script execution starts here. This log should appear first in console if script loads.
-console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
+console.info('[执业药师] Beta 1.4.0-beta.5 已加载');
 
 (function() {
     'use strict';
 
     if (window.__sclpaScriptInstance) return;
-    window.__sclpaScriptInstance = { version: '1.4.0-beta.4' };
+    window.__sclpaScriptInstance = { version: '1.4.0-beta.5' };
 
     // Prefer constructed sheets: page CSP may reject both <style> and style attributes.
     // The manager API remains the fallback on browsers without constructed stylesheet support.
@@ -49,22 +54,68 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
     const debugEnabled = GM_getValue('sclpa_debug', false);
     const debugLog = (...args) => { if (debugEnabled) console.debug(...args); };
 
+    const nativeDocAddEventListener = document.addEventListener.bind(document);
+    const nativeWinAddEventListener = window.addEventListener.bind(window);
+    const blockPageBlurEnabled = GM_getValue('sclpa_block_page_blur', false) === true;
+    if (blockPageBlurEnabled) {
+        document.addEventListener = function(type, listener, options) {
+            if (type === 'visibilitychange' || type === 'webkitvisibilitychange') return;
+            return nativeDocAddEventListener(type, listener, options);
+        };
+        window.addEventListener = function(type, listener, options) {
+            if (type === 'blur' || type === 'visibilitychange') return;
+            return nativeWinAddEventListener(type, listener, options);
+        };
+    }
+
     // ===================================================================================
     // --- 脚本配置 (Script Configuration) ---
     // ===================================================================================
 
+    const AI_PROVIDERS = [
+        { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', defaultModel: 'deepseek-flash', format: 'openai' },
+        { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o-mini', format: 'openai' },
+        { id: 'gemini', label: 'Gemini (OpenAI 兼容)', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-2.5-flash', format: 'openai' },
+        { id: 'siliconflow', label: '硅基流动 (SiliconFlow)', baseUrl: 'https://api.siliconflow.cn/v1', defaultModel: 'deepseek-ai/DeepSeek-V3', format: 'openai' },
+        { id: 'ark', label: '火山方舟 (豆包)', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', defaultModel: 'doubao-seed-1-6-250615', format: 'openai' },
+        { id: 'anthropic', label: 'Anthropic (Claude)', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', format: 'anthropic' },
+        { id: 'custom', label: '自定义 (OpenAI 兼容)', baseUrl: '', defaultModel: '', format: 'openai' }
+    ];
+    const ANTHROPIC_DEFAULT_MODELS = ['claude-sonnet-4-5', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'];
+
     // Get user-defined playback speed from storage, default to 6x if not set
     let currentPlaybackRate = GM_getValue('sclpa_playback_rate', 6.0);
-    // Get user-defined AI API Key from storage
+    // Get user-defined AI API Key & provider config from storage
     let aiApiKey = GM_getValue('sclpa_deepseek_api_key', '请在此处填入您自己的 DeepSeek API Key');
     let aiModel = GM_getValue('sclpa_deepseek_model', 'deepseek-flash');
     if (typeof aiModel !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(aiModel)) aiModel = 'deepseek-flash';
 
+    function getAiProviderMeta(id) {
+        return AI_PROVIDERS.find(p => p.id === id) || AI_PROVIDERS[0];
+    }
+
+    function normalizeAiBaseUrl(raw) {
+        let trimmed = String(raw || '').trim().replace(/\/+$/, '');
+        if (trimmed.endsWith('/chat/completions')) trimmed = trimmed.slice(0, -'/chat/completions'.length);
+        else if (trimmed.endsWith('/v1/messages')) trimmed = trimmed.slice(0, -'/v1/messages'.length);
+        return trimmed.replace(/\/+$/, '');
+    }
+
+    function resolveAiConfig() {
+        const providerId = String(GM_getValue('sclpa_ai_provider', 'deepseek') || 'deepseek');
+        const preset = getAiProviderMeta(providerId);
+        const savedBase = String(GM_getValue('sclpa_ai_base_url', '') || '').trim();
+        const baseUrl = normalizeAiBaseUrl(savedBase || preset.baseUrl);
+        const savedKey = String(GM_getValue('sclpa_deepseek_api_key', '') || '').trim();
+        const savedModel = String(GM_getValue('sclpa_deepseek_model', '') || '').trim();
+        const model = savedModel || preset.defaultModel || 'deepseek-flash';
+        const format = String(GM_getValue('sclpa_ai_format', preset.format) || preset.format);
+        return { provider: preset.id, label: preset.label, baseUrl, apiKey: savedKey, model, format };
+    }
+
     const CONFIG = {
-        // Use user-defined playback speed
         VIDEO_PLAYBACK_RATE: currentPlaybackRate,
         AI_API_SETTINGS: {
-            // IMPORTANT: Get API Key from storage
             API_KEY: aiApiKey,
             DEEPSEEK_API_URL: 'https://api.deepseek.com/chat/completions',
         },
@@ -140,6 +191,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         'scheduler-error': '后台任务执行异常，请返回学习页检查运行状态。',
         'scheduler-fallback': '后台调度不可用，已退回普通计时；后台进度可能变慢，请检查学习页。',
         'page-frozen': '浏览器冻结了后台学习页，学习将暂停；请返回学习页恢复。',
+        'all-in-one-done': '全能托管已完成全部阶段，请返回学习页核对平台进度与考试成绩。',
         'test': '这是一条测试通知。点击通知可返回学习页面。'
     };
     const backgroundAlarmTimes = new Map();
@@ -168,8 +220,18 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         const encode=value=>new TextEncoder().encode(value);
         const key=q=>JSON.stringify([title(q.title),q.options.map(o=>text(o.text)).sort()]);
         const group=q=>JSON.stringify([q.section,q.exam]);
-        const id=q=>JSON.stringify([q.section,q.exam,key(q)]);
+        const id=q=>key(q);
         const combination=q=>JSON.stringify(q.answer.map(label=>text(q.options.find(o=>o.label===label)?.text)).sort());
+        function normalizeWrongAnswers(rawWrong, options){
+            if(!Array.isArray(rawWrong))return [];
+            const valid=new Set(options.map(o=>o.label));
+            const out=[];
+            rawWrong.forEach(w=>{
+                const letters=Array.from(new Set(String(w??'').toUpperCase().replace(/[^A-Z]/g,'').split('').filter(l=>valid.has(l)))).sort().join('');
+                if(letters&&!out.includes(letters))out.push(letters);
+            });
+            return out;
+        }
         function normalizeQuestion(raw, imported=false){
             if(!raw || typeof raw!=='object' || Array.isArray(raw))throw Error('题目必须是对象');
             if(typeof raw.title!=='string' || !title(raw.title) || raw.title.length>4000)throw Error('题干为空或超过4000字符');
@@ -191,13 +253,29 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             if(status==='confirmed'&&!answer.length)throw Error('已确认答案不能为空');
             const section=raw.section??'导入题库', exam=raw.exam??'未命名测试';
             if(typeof section!=='string'||typeof exam!=='string'||section.length>200||exam.length>200)throw Error('板块或测试名称无效');
+            const wrongAnswers=status==='confirmed'?[]:normalizeWrongAnswers(raw.wrongAnswers,options);
             return {section:text(section)||'导入题库',exam:text(exam)||'未命名测试',title:title(raw.title),type,options,
-                answer:status==='confirmed'?answer:[],status,source:imported?'import':raw.source==='platform'?'platform':'import'};
+                answer:status==='confirmed'?answer:[],wrongAnswers,status,source:imported?'import':raw.source==='platform'?'platform':'import'};
+        }
+        function dedupeQuestions(list){
+            const map=new Map();
+            list.forEach(item=>{
+                const k=key(item);
+                const old=map.get(k);
+                if(!old){map.set(k,item);return;}
+                if(old.status!=='confirmed'&&item.status==='confirmed'){map.set(k,{...item,wrongAnswers:[]});return;}
+                if(old.status!=='confirmed'&&item.status!=='confirmed'&&Array.isArray(item.wrongAnswers)){
+                    const merged=new Set(old.wrongAnswers||[]);
+                    item.wrongAnswers.forEach(w=>merged.add(w));
+                    old.wrongAnswers=[...merged];
+                }
+            });
+            return [...map.values()];
         }
         function validate(payload, imported=false){
             if(!payload || payload.schema!==FORMAT || payload.version!==1 || !Array.isArray(payload.questions))throw Error('不是受支持的题库格式（schema/version/questions）');
             if(payload.questions.length>MAX_RECORDS)throw Error('单个题库最多5000题');
-            return {schema:FORMAT,version:1,questions:payload.questions.map(q=>normalizeQuestion(q,imported))};
+            return {schema:FORMAT,version:1,questions:dedupeQuestions(payload.questions.map(q=>normalizeQuestion(q,imported)))};
         }
         function load(){
             if(state)return state;
@@ -252,11 +330,12 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             if(candidate.status==='confirmed'&&candidate.source==='platform'){
                 const previousTexts=new Set(candidate.answer.map(l=>text(candidate.options.find(o=>o.label===l).text)));
                 existing.answer=existing.options.filter(o=>previousTexts.has(text(o.text))).map(o=>o.label).sort();
+                existing.wrongAnswers=[];
                 existing.status='confirmed';existing.source='platform';if(candidate.type!=='unknown')existing.type=candidate.type;else if(existing.answer.length>1)existing.type='multiple';return;
             }
             if(existing.status==='unresolved'){
                 const labels=new Set(candidate.answer.map(l=>text(candidate.options.find(o=>o.label===l).text)));
-                existing.answer=existing.options.filter(o=>labels.has(text(o.text))).map(o=>o.label).sort();existing.status=candidate.status;existing.source=candidate.source;if(candidate.type!=='unknown')existing.type=candidate.type;else if(existing.answer.length>1)existing.type='multiple';return;
+                existing.answer=existing.options.filter(o=>labels.has(text(o.text))).map(o=>o.label).sort();existing.wrongAnswers=[];existing.status=candidate.status;existing.source=candidate.source;if(candidate.type!=='unknown')existing.type=candidate.type;else if(existing.answer.length>1)existing.type='multiple';return;
             }
             if(existing.status==='conflict'||candidate.status==='conflict'||combination(existing)!==combination(candidate)){
                 existing.answer=[];existing.status='conflict';
@@ -282,8 +361,50 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             const letters=canonicalAnswer(answer);const labels=letters.split('');
             if(!labels.length||labels.some(l=>!q.options.some(o=>o.label===l)))return;
             q.answer=labels;const rejected=combination(q);let touched=false;
-            load().questions.forEach(old=>{if(old.status==='confirmed'&&key(old)===key(q)&&combination(old)===rejected){old.answer=[];old.status='unresolved';touched=true;}});
-            if(touched){stateBytes=encode(JSON.stringify(load())).length;changed();}
+            const current=load();if(locked)return;
+            if(!positions)positions=new Map(current.questions.map((old,i)=>[id(old),i]));
+            let pos=positions.get(id(q));
+            if(pos===undefined){
+                if(current.questions.length>=MAX_RECORDS)return;
+                const entry=normalizeQuestion({...getContext(),...question,answer:[],wrongAnswers:[letters],status:'unresolved'});
+                positions.set(id(entry),current.questions.length);
+                current.questions.push(entry);
+                stateBytes+=encode(JSON.stringify(entry)).length+1;
+                changed();
+                return;
+            }
+            const old=current.questions[pos];
+            if(old.status==='confirmed'&&combination(old)===rejected){old.answer=[];old.status='unresolved';touched=true;}
+            if(old.status!=='confirmed'){
+                const wrongTexts=new Set(labels.map(l=>text(q.options.find(o=>o.label===l).text)));
+                const mapped=old.options.filter(o=>wrongTexts.has(text(o.text))).map(o=>o.label).sort().join('');
+                if(mapped){
+                    const list=Array.isArray(old.wrongAnswers)?old.wrongAnswers:[];
+                    if(!list.includes(mapped)){list.push(mapped);old.wrongAnswers=list;touched=true;}
+                }
+            }
+            if(touched){stateBytes=encode(JSON.stringify(current)).length;changed();}
+        }
+        function getWrongAnswers(question){
+            let q;try{q=normalizeQuestion({...question,answer:[],status:'unresolved'});}catch(_){return [];}
+            const current=load();
+            if(!positions)positions=new Map(current.questions.map((old,i)=>[id(old),i]));
+            const pos=positions.get(id(q));
+            if(pos===undefined)return [];
+            const row=current.questions[pos];
+            if(!row||row.status==='confirmed'||!Array.isArray(row.wrongAnswers))return [];
+            return row.wrongAnswers.map(w=>{
+                const texts=new Set(String(w).split('').map(l=>text(row.options.find(o=>o.label===l)?.text)).filter(Boolean));
+                return q.options.filter(o=>texts.has(text(o.text))).map(o=>o.label).sort().join('');
+            }).filter(Boolean);
+        }
+        function confirmEntries(entries){
+            if(!enabled()||!Array.isArray(entries)||!entries.length)return;
+            entries.forEach(entry=>{
+                if(!entry||!entry.title||!entry.answer||!Array.isArray(entry.options)||!entry.options.length)return;
+                record({title:entry.title,options:entry.options,type:entry.type||'unknown'},entry.answer);
+            });
+            flush();
         }
         function review(){
             if(!enabled()&&!GM_getValue(KEY,''))return;
@@ -292,10 +413,19 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                 const details=item.querySelector('.examination-details');
                 if(!stateNode || !isElementVisible(stateNode))return;
                 const q=domQuestion(item), stateText=stateNode.innerText.trim();
-                const previous=item.querySelector('.examination-details em')?.innerText.trim()||'';
-                if(/回答错误|作答错误/.test(stateText)){wrong(q,previous);record(q);}
+                const isWrong=/回答错误|作答错误/.test(stateText)||stateNode.classList.contains('danger');
+                const isCorrect=!isWrong&&(/回答正确|作答正确|正确/.test(stateText)||stateText.length>0);
+                let previous=item.querySelector('.examination-details em')?.innerText.trim()||'';
+                if(!previous){
+                    const checkedLetters=Array.from(item.querySelectorAll('.examination-check-item')).filter(opt=>
+                        opt.classList.contains('is-checked')||opt.classList.contains('checked')||opt.classList.contains('active')||Boolean(opt.querySelector('input:checked'))
+                    ).map(opt=>opt.innerText.trim().match(/^([A-Za-z])[.．、:：)）]/)?.[1]).filter(Boolean);
+                    if(checkedLetters.length)previous=checkedLetters.join('');
+                }
+                if(!previous)previous=lastAttemptData.get(q.title)?.answer||'';
+                if(isWrong&&previous){wrong(q,previous);}
                 const explicit=(details?.innerText||'').match(/(?:正确答案|参考答案)\s*[:：]\s*([A-Z](?:[\s、,，]*[A-Z])*)/i)?.[1];
-                const correct=/^(?:回答正确|作答正确|正确)[!！。\s]*$/.test(stateText)?previous:'';
+                const correct=isCorrect?previous:'';
                 if(explicit||correct)record(q,explicit||correct);
             });flush();
         }
@@ -385,7 +515,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             if(encode(json).length>MAX_JSON)throw Error('题库JSON不能超过8 MiB');
             return importPayload(JSON.parse(json.replace(/^\uFEFF/,'')));
         }
-        const css=`.sqb-actions button{padding:7px 10px;border:1px solid #cbd8e8;border-radius:7px;background:#fff;color:#234b72;cursor:pointer}.sqb-overlay{position:fixed;inset:0;background:#172b4da6;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;font:14px/1.6 system-ui,sans-serif;color:#23324a}.sqb-dialog{width:min(1050px,100%);max-height:88vh;background:#f5f7fb;border-radius:16px;box-shadow:0 18px 80px #0005;display:flex;flex-direction:column;overflow:hidden}.sqb-dialog *{box-sizing:border-box}.sqb-head,.sqb-tools{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid #dce4ef;flex-wrap:wrap}.sqb-head h2{font-size:20px;margin:0;flex:1}.sqb-dialog button{border:1px solid #cbd8e8;border-radius:8px;background:white;color:#234b72;padding:7px 12px;cursor:pointer;font:inherit}.sqb-dialog button:hover,.sqb-dialog button[aria-current=true]{background:#e0efff;border-color:#3284cc}.sqb-dialog button:disabled{opacity:.55;cursor:wait}.sqb-tools input{flex:1;min-width:160px;border:1px solid #b9cce1;border-radius:8px;padding:9px;font:inherit}.sqb-layout{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:280px;overflow:hidden}.sqb-tree,.sqb-content{padding:16px;overflow:auto;max-height:60vh}.sqb-tree{background:#edf2f8;border-right:1px solid #dce4ef}.sqb-tree h3{font-size:14px;color:#64758c;margin:15px 0 6px}.sqb-tree button{display:block;width:100%;text-align:left;margin-bottom:6px;overflow-wrap:anywhere}.sqb-card{background:#fff;border:1px solid #dce4ef;border-radius:12px;margin:0 0 12px;padding:16px;overflow-wrap:anywhere}.sqb-card h3{margin:0 0 10px;font-size:16px}.sqb-card ul{margin:0 0 12px;padding-left:22px}.sqb-answer{border-radius:6px;background:#e6f4ee;color:#216344;padding:8px 10px;white-space:pre-wrap}.sqb-unknown{background:#fff1df;color:#8a5815}.sqb-meta{font-size:12px;color:#64758c}.sqb-footer{padding:10px 20px;color:#64758c;border-top:1px solid #dce4ef}.sqb-intro{padding:22px;overflow:auto}.sqb-intro p{margin:0 0 14px}.sqb-pager{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px}body.sqb-offline{max-width:1000px;margin:32px auto;padding:0 18px;background:#f5f7fb;color:#23324a;font:16px/1.7 system-ui,sans-serif}.sqb-offline a{color:#1d65a6}.sqb-offline h1{font-size:26px}@media(max-width:620px){.sqb-layout{grid-template-columns:1fr}.sqb-tree{max-height:160px;border-right:0;border-bottom:1px solid #dce4ef}.sqb-content{max-height:45vh}.sqb-overlay{padding:8px}.sqb-head,.sqb-tools{padding:12px}.sqb-dialog{max-height:94vh}}`;
+        const css=`.sqb-actions button{padding:7px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;color:#1677ff;font-weight:500;cursor:pointer;transition:all .15s ease}.sqb-actions button:hover{background:#eff6ff;border-color:#93c5fd}.sqb-overlay{position:fixed;inset:0;background:rgba(15,23,42,.48);backdrop-filter:blur(4px);z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;font:14px/1.6 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI Variable','Microsoft YaHei',sans-serif;color:#0f172a}.sqb-dialog{width:min(1060px,100%);max-height:88vh;background:#f5f7fa;border:1px solid rgba(15,23,42,.08);border-radius:16px;box-shadow:0 24px 64px rgba(15,23,42,.22);display:flex;flex-direction:column;overflow:hidden}.sqb-dialog *{box-sizing:border-box}.sqb-head,.sqb-tools{display:flex;align-items:center;gap:10px;padding:14px 20px;background:#fff;border-bottom:1px solid #e5e9f0;flex-wrap:wrap}.sqb-head h2{font-size:18px;font-weight:600;margin:0;flex:1;color:#0f172a}.sqb-dialog button{border:1px solid #e2e8f0;border-radius:8px;background:#fff;color:#0f172a;padding:7px 13px;cursor:pointer;font:inherit;font-weight:500;transition:all .15s ease}.sqb-dialog button:hover,.sqb-dialog button[aria-current=true]{background:#e6f4ff;border-color:#1677ff;color:#0958d9}.sqb-dialog button:disabled{opacity:.55;cursor:wait}.sqb-tools input{flex:1;min-width:160px;border:1px solid #cbd5e1;border-radius:8px;padding:8px 12px;font:inherit;background:#f8fafc;color:#0f172a}.sqb-tools input:focus{outline:none;border-color:#1677ff;background:#fff;box-shadow:0 0 0 3px rgba(22,119,255,.14)}.sqb-layout{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:280px;overflow:hidden}.sqb-tree,.sqb-content{padding:16px;overflow:auto;max-height:60vh}.sqb-tree{background:#f8fafc;border-right:1px solid #e5e9f0}.sqb-tree h3{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;color:#64748b;margin:14px 0 6px}.sqb-tree button{display:block;width:100%;text-align:left;margin-bottom:6px;overflow-wrap:anywhere}.sqb-card{background:#fff;border:1px solid #e5e9f0;border-radius:12px;margin:0 0 12px;padding:16px;overflow-wrap:anywhere;box-shadow:0 1px 2px rgba(15,23,42,.03)}.sqb-card h3{margin:0 0 10px;font-size:15px;font-weight:600;color:#0f172a}.sqb-card ul{margin:0 0 12px;padding-left:20px;color:#334155}.sqb-answer{border-radius:8px;background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:8px 12px;white-space:pre-wrap;font-weight:500}.sqb-unknown{background:#fffbeb;color:#92400e;border-color:#fde68a}.sqb-meta{font-size:12px;color:#64748b}.sqb-footer{padding:10px 20px;color:#64748b;background:#fff;border-top:1px solid #e5e9f0;font-size:12px}.sqb-intro{padding:22px;overflow:auto}.sqb-intro p{margin:0 0 14px;color:#334155}.sqb-pager{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px}body.sqb-offline{max-width:1000px;margin:32px auto;padding:0 18px;background:#f5f7fb;color:#0f172a;font:15px/1.7 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI Variable','Microsoft YaHei',sans-serif}.sqb-offline a{color:#1677ff}.sqb-offline h1{font-size:24px;font-weight:600}@media(max-width:620px){.sqb-layout{grid-template-columns:1fr}.sqb-tree{max-height:160px;border-right:0;border-bottom:1px solid #e5e9f0}.sqb-content{max-height:45vh}.sqb-overlay{padding:8px}.sqb-head,.sqb-tools{padding:12px}.sqb-dialog{max-height:94vh}}`;
         const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         const answerLabel=q=>q.status==='confirmed'?q.answer.map(l=>l+'. '+q.options.find(o=>o.label===l).text).join('\n'):q.status==='conflict'?'答案冲突，未用于自动答题':'未得出';
         function htmlQuestion(q,i){return `<article class="sqb-card"><div class="sqb-meta">${escape(q.section)} / ${escape(q.exam)}</div><h3>${i+1}. ${escape(q.title)}</h3><ul>${q.options.map(o=>`<li>${escape(o.label)}. ${escape(o.text)}</li>`).join('')}</ul><div class="sqb-answer ${q.status==='confirmed'?'':'sqb-unknown'}">${escape(answerLabel(q))}</div><div class="sqb-meta">${q.status==='confirmed'?(q.source==='platform'?'平台逐题确认':'导入题库提供'):'未确认正确答案'}</div></article>`;}
@@ -465,8 +595,9 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             const actions=node('div');actions.className='sqb-actions';actions.style.display='flex';actions.style.gap='8px';actions.style.flexWrap='wrap';actions.style.marginTop='10px';actions.append(button('预览题库',open),button('导出 ZIP',()=>firstUse(download)),button('导入题库',()=>firstUse(()=>chooseFile())));
             section.append(heading,label,node('p','默认关闭；未确认答案显示“未得出”。导入题库可独立用于自动答题检索。','sqb-meta'),actions,node('div','','sqb-meta'));section.lastChild.id='sqb-status';settings.append(section);
         }
+        function reload(){state=null;index=null;positions=null;locked=false;}
         window.addEventListener('pagehide',flush);
-        return {enabled,attempt,record,review,wrong,start,lookup,lookupItem,flush,mount,open,importPayload,importFile,exportZip,snapshot:()=>JSON.parse(JSON.stringify(load())),close};
+        return {enabled,attempt,record,confirmEntries,review,wrong,getWrongAnswers,start,lookup,lookupItem,flush,reload,mount,open,importPayload,importFile,exportZip,snapshot:()=>JSON.parse(JSON.stringify(load())),close};
     }
 
     function createRuntimeKeepAwake() {
@@ -565,7 +696,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             requestScreenLock();
             render();
         }
-        document.addEventListener('visibilitychange', () => {
+        nativeDocAddEventListener('visibilitychange', () => {
             if (document.hidden) releaseScreen();
             else { screenRetryAt = 0; sync(); }
         });
@@ -669,7 +800,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                 record.carry = 0;
             }
         }
-        document.addEventListener('freeze', () => {
+        nativeDocAddEventListener('freeze', () => {
             notifyBackgroundException('page-frozen');
             status.frozen = true;
             resetArticleClocks();
@@ -691,7 +822,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             }
             arm();
         };
-        document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeScheduler(); });
+        nativeDocAddEventListener('visibilitychange', () => { if (!document.hidden) resumeScheduler(); });
         window.addEventListener('pageshow', resumeScheduler);
         window.addEventListener('pagehide', event => {
             if (event.persisted) return;
@@ -821,7 +952,10 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
 
     function isConfirmedWrongAnswer(question, answer) {
         const letters = canonicalAnswer(answer);
-        return (confirmedWrongAnswers.get(questionHistoryKey(question)) || []).some(entry => entry.answer === letters);
+        if ((confirmedWrongAnswers.get(questionHistoryKey(question)) || []).some(entry => entry.answer === letters)) {
+            return true;
+        }
+        return questionBank.getWrongAnswers(question).includes(letters);
     }
 
     function buildRetryHistoryContext(items) {
@@ -830,7 +964,16 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                 title: getNormalizedQuestionTitle(item),
                 options: Array.from(item.querySelectorAll('.examination-check-item')).map(option => option.innerText.trim()).filter(Boolean)
             };
-            const wrong = describeAttemptHistory(confirmedWrongAnswers, question);
+            const memDesc = describeAttemptHistory(confirmedWrongAnswers, question);
+            const memWrong = (confirmedWrongAnswers.get(questionHistoryKey(question)) || []).map(e => e.answer);
+            const extraBankWrong = questionBank.getWrongAnswers(question).filter(a => !memWrong.includes(a));
+            const wrong = memDesc !== '无' && extraBankWrong.length
+                ? `${memDesc}；历史题库：${extraBankWrong.join('、')}`
+                : memDesc !== '无'
+                    ? memDesc
+                    : extraBankWrong.length
+                        ? extraBankWrong.join('、')
+                        : '无';
             const failed = describeAttemptHistory(failedAttemptAnswers, question);
             return wrong === '无' && failed === '无' ? '' :
                 '第' + (index + 1) + '题：已确认错答：' + wrong + '；未及格轮次作答（未逐题确认）：' + failed;
@@ -856,10 +999,13 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         }
     }
 
+    let examInvalidAnswerAttempts = 0;
+
     function resetExamRetryState(reason) {
         aiBatchGeneration++;
         if (reason) debugLog(`[Script] 重置考试自动重试状态：${reason}`);
         examAttemptCount = 0;
+        examInvalidAnswerAttempts = 0;
         examRetryChainActive = false;
         isHandlingExamResult = false;
         lastAttemptData.clear();
@@ -887,8 +1033,13 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         return title ? (examAnswerMemory.get(title) || '') : '';
     }
 
+    function getAnswerChannelMode() {
+        return String(GM_getValue('sclpa_answer_channel', 'bank_plus_ai') || 'bank_plus_ai');
+    }
+
     function getPreferredAnswerForItem(item) {
-        const bank = questionBank.lookupItem(item, true);
+        const mode = getAnswerChannelMode();
+        const bank = mode === 'ai_only' ? null : questionBank.lookupItem(item, true);
         const remembered = getRememberedAnswerForItem(item);
         if (bank && bank.source === 'platform') return bank.answer;
         return (examRetryChainActive ? remembered : '') || (bank && bank.answer) || remembered || '';
@@ -905,9 +1056,13 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
      */
     function parseAnswersToMap(answerText) {
         const map = new Map();
-        String(answerText || '').split('\n').forEach(line => {
-            const match = line.trim().match(/^(\d+)\s*[.．:：、]\s*([A-Za-z]+)/);
-            if (match) map.set(parseInt(match[1], 10), match[2].toUpperCase());
+        String(answerText || '').split('\n').forEach(rawLine => {
+            const line = rawLine.replace(/[*`]/g, '').trim();
+            const match = line.match(/^(?:第\s*)?(\d+)\s*(?:题\s*[.．:：、)）]?|[.．:：、)）])\s*(?:答案[:：\s]*)?([A-Za-z](?:[\s,，、]*[A-Za-z])*)/);
+            if (match) {
+                const letters = match[2].replace(/[^A-Za-z]/g, '').toUpperCase();
+                if (letters) map.set(parseInt(match[1], 10), letters);
+            }
         });
         return map;
     }
@@ -1057,13 +1212,20 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             return;
         }
 
+        const mode = getAnswerChannelMode();
         const bankCorrections = new Map();
         const unansweredWrong = wrongQuestions.filter(question => {
+            if (mode === 'ai_only') return true;
             const answer = questionBank.lookup(question);
             if (!answer) return true;
             bankCorrections.set(question.index, answer);
             return false;
         });
+        if (mode === 'bank_only' && unansweredWrong.length) {
+            showAutomationNotice(`仅题库模式：${unansweredWrong.length} 道错题未命中本地题库，已跳过 AI 纠错。`);
+            recordFailedExamAndContinue('仅题库模式未命中');
+            return;
+        }
         const correctionRequest = unansweredWrong.length
             ? askAiForAnswer(buildCorrectionPrompt(unansweredWrong), EXAM_CORRECTION_SYSTEM_PROMPT)
             : Promise.resolve('');
@@ -1140,6 +1302,11 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             recordFailedExamAndContinue();
             return;
         }
+        if (getAnswerChannelMode() === 'bank_only') {
+            showAutomationNotice('仅题库模式：无复核页时不调用 AI 纠错，跳过本场。');
+            recordFailedExamAndContinue('仅题库模式未命中');
+            return;
+        }
         debugLog(`[Script] 未找到纠错复核页，改用上一轮答案组合请求 AI 修正（共 ${lastAttemptData.size} 题）。`);
         askAiForAnswer(buildNoReviewCorrectionPrompt(), EXAM_NO_REVIEW_CORRECTION_SYSTEM_PROMPT).then(correctionText => {
             if (!correctionCurrent()) return;
@@ -1167,16 +1334,17 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
     /**
      * 记录重试耗尽仍未通过的场次，跳过该场，返回考试列表继续处理其他考试。
      */
-    function recordFailedExamAndContinue() {
+    function recordFailedExamAndContinue(reason = '多次重试未通过') {
         isSubmittingExam = false;
         isAiAnswerPending = false;
         const signature = lastStartedExamSignature || '';
         const displayName = signature ? signature.split('\n')[0].trim().slice(0, 50) : '未知考试';
         if (signature) exhaustedExamSignatures.add(signature);
         notifyBackgroundException('exam-failed');
-        failedExamSummary.push({ name: displayName, attempts: examAttemptCount });
-        console.warn(`[Script] 已记录失败场次：${displayName}（重试 ${examAttemptCount} 次），继续处理其他考试。`);
-        resetExamRetryState('考试重试耗尽，放弃该场');
+        failedExamSummary.push({ name: displayName, attempts: examAttemptCount, reason });
+        console.warn(`[Script] 已跳过本轮试卷：${displayName}（${reason}），继续处理其他考试。`);
+        lastAttemptData.clear();
+        resetExamRetryState(`跳过本轮试卷：${reason}`);
         returnToExamListAfterReview();
     }
 
@@ -1187,9 +1355,10 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         if (examSummaryNotified) return;
         examSummaryNotified = true;
         if (failedExamSummary.length > 0) {
-            const names = failedExamSummary.map(item => item.name || '未知考试').join('、');
-            console.warn(`[Script] 全部考试处理完成，${failedExamSummary.length} 场重试后仍未通过（平台可能要求重新学习）：${names}`);
-            showAutomationNotice(`所有考试处理完成。\n\n${failedExamSummary.length} 场考试多次重试后仍未通过，平台可能要求重新学习对应课程：\n${names}`);
+            const detailLines = failedExamSummary.map(item => `· ${item.name || '未知考试'}（${item.reason || '未通过'}）`);
+            const summaryText = `本轮考试已处理完成，以下 ${failedExamSummary.length} 场试卷在本轮中跳过，请自行核对：\n${detailLines.join('\n')}`;
+            console.warn(`[Script] ${summaryText}`);
+            showAutomationNotice(summaryText);
             failedExamSummary = [];
         } else {
             debugLog('[Script] 全部考试处理完成，本批次均已通过。');
@@ -1357,10 +1526,11 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             try { sessionStorage.removeItem('sclpa-alarm:' + kind); } catch (_) {}
         };
         const focusPage = () => { window.focus(); };
+        const desktopTitle = kind === 'all-in-one-done' ? '执业药师：全能托管完成' : '执业药师：学习异常提醒';
         const nativeNotification = () => {
             try {
                 if (typeof Notification !== 'function' || Notification.permission !== 'granted') return false;
-                const notice = new Notification('执业药师：学习异常提醒', { body: message, tag, requireInteraction: true, silent: false });
+                const notice = new Notification(desktopTitle, { body: message, tag, requireInteraction: true, silent: false });
                 notice.onclick = () => { focusPage(); notice.close(); };
                 notice.onerror = () => {
                     clearFailedCooldown();
@@ -1376,7 +1546,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                     // 等脚本初始化完成后使用内部调度，避免启动阶段回退通知触及未初始化的计时器。
                     await Promise.resolve();
                     const result = await Promise.race([
-                        Promise.resolve(GM_notification({ title: '执业药师：学习异常提醒', text: message, tag,
+                        Promise.resolve(GM_notification({ title: desktopTitle, text: message, tag,
                             silent: false, highlight: true, timeout: 0, onclick: focusPage })),
                         new Promise((_, reject) => {
                             waitTimer = scriptSetTimeout(() => reject(new Error('notification request timeout')), 5000);
@@ -1395,6 +1565,15 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         } finally {
             if (!force) backgroundNotificationsPending.delete(kind);
         }
+    }
+
+    function detectAutomationNoticeLevel(message, level) {
+        if (level && level !== 'auto') return level;
+        const text = String(message || '');
+        if (/✅|已完成|已处理完毕|已保存|已复制|已导入|鉴权通过|已选择|通知功能正常|已请求发送测试通知/.test(text)) return 'success';
+        if (/失败|异常|错误|超时|未通过|耗尽|不可用|无效|无法|跳过/.test(text)) return 'error';
+        if (/暂停|重试|未命中|提醒|警告|受阻|冻结/.test(text)) return 'warn';
+        return 'info';
     }
 
     function dismissAutomationNotice(expected = pendingAutomationNotice) {
@@ -1416,19 +1595,20 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             notice = document.createElement('div');
             notice.id = 'sclpa-automation-notice';
             notice.setAttribute('role', 'status');
-
         }
+        notice.className = `sclpa-notice sclpa-notice--${state.level || 'info'}`;
         host.appendChild(notice);
         positionFloatingNotices();
         notice.replaceChildren();
         const text = document.createElement('div');
+        text.className = 'sclpa-notice-body';
         text.textContent = state.message;
         notice.appendChild(text);
         if (!state.hideAt) {
             const close = document.createElement('button');
             close.type = 'button';
+            close.className = 'sclpa-notice-close';
             close.textContent = '我知道了';
-            close.style.marginTop = '10px'; close.style.padding = '6px 12px'; close.style.cursor = 'pointer';
             close.onclick = () => dismissAutomationNotice(state);
             notice.appendChild(close);
         } else if (automationNoticeTimer === null) {
@@ -1436,10 +1616,14 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         }
     }
 
-    function showAutomationNotice(message, { autoHideMs = 0 } = {}) {
+    function showAutomationNotice(message, { autoHideMs = 0, level = 'auto' } = {}) {
         if (automationNoticeTimer !== null) scriptClearTimeout(automationNoticeTimer);
         automationNoticeTimer = null;
-        pendingAutomationNotice = { message, hideAt: autoHideMs > 0 ? Date.now() + autoHideMs : 0 };
+        pendingAutomationNotice = {
+            message,
+            level: detectAutomationNoticeLevel(message, level),
+            hideAt: autoHideMs > 0 ? Date.now() + autoHideMs : 0
+        };
         console.info('[Script] ' + message);
         renderAutomationNotice();
     }
@@ -1534,7 +1718,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             setRuntimeServiceActive(false, '全部任务已处理，请核对学习进度和考试结果');
             const failures = failedExamSummary.length;
             showAutomationNotice(failures ? '全能托管已处理完毕，但仍有 ' + failures + ' 场考试未通过，请核对平台记录并重新处理。' : '✅ 全能托管已处理完毕，请核对平台的学习进度和考试结果。');
-            if (failures) notifyBackgroundException('exam-failed');
+            notifyBackgroundException(failures ? 'exam-failed' : 'all-in-one-done');
             failedExamSummary = [];
             return true;
         }
@@ -1612,8 +1796,23 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
 
     function buildSafeDiagnostics() {
         const locks = window.__sclpaRuntimeKeepAwake || {}, scheduler = window.__sclpaBackgroundScheduler || {};
-        // Explicit allowlist only: never include keys, titles, account DOM, errors, or URLs.
-        return JSON.stringify({version:window.__sclpaScriptInstance.version,service:isServiceActive?'running':'paused',panel:document.getElementById('mode-switcher-panel')?.classList.contains('collapsed')?'collapsed':'expanded',task:getPanelTaskLabel(),speed:currentPlaybackRate,retries:normalizeExamRetryLimit(GM_getValue('sclpa_exam_max_retries',3)),scheduler:{mode:scheduler.mode,pending:scheduler.pending},keepAwake:{running:Boolean(locks.running),webLock:locks.webLock,screenLock:locks.screenLock}},null,2);
+        const aiCfg = resolveAiConfig();
+        // Explicit allowlist only: never include keys, custom URLs, titles, account DOM, errors, or URLs.
+        return JSON.stringify({
+            version: window.__sclpaScriptInstance.version,
+            service: isServiceActive ? 'running' : 'paused',
+            panel: document.getElementById('mode-switcher-panel')?.classList.contains('collapsed') ? 'collapsed' : 'expanded',
+            task: getPanelTaskLabel(),
+            speed: currentPlaybackRate,
+            retries: normalizeExamRetryLimit(GM_getValue('sclpa_exam_max_retries', 3)),
+            answerChannel: getAnswerChannelMode(),
+            aiProvider: aiCfg.provider,
+            aiFormat: aiCfg.format,
+            retrySearch: String(GM_getValue('sclpa_ai_retry_search', 'local_free') || 'local_free'),
+            blockPageBlur: GM_getValue('sclpa_block_page_blur', false) === true,
+            scheduler: { mode: scheduler.mode, pending: scheduler.pending },
+            keepAwake: { running: Boolean(locks.running), webLock: locks.webLock, screenLock: locks.screenLock }
+        }, null, 2);
     }
 
     function backgroundSetupGuide() {
@@ -1628,15 +1827,15 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         document.getElementById('sclpa-release-dialog')?.remove();
         const previous = document.activeElement, dialog = document.createElement('dialog'); dialog.id = 'sclpa-release-dialog'; dialog.setAttribute('aria-labelledby','sclpa-release-title');
         const heading = document.createElement('h2'); heading.id = 'sclpa-release-title'; heading.tabIndex = -1; heading.autofocus = true; heading.textContent = backgroundSetup ? '后台学习前，请先完成防冻结设置' : 'Beta 新功能与更新';
-        const intro = document.createElement('p'); intro.textContent = backgroundSetup ? '首次使用提醒 · 请阅读后点击“我知道了”' : '当前版本 ' + window.__sclpaScriptInstance.version + ' · 自 Beta 以来的主要改进'; const header=document.createElement('header');header.className='sclpa-release-header';header.append(heading,intro);const body=document.createElement('div');body.className='sclpa-release-body';dialog.append(header,body);
+        const intro = document.createElement('p'); intro.textContent = backgroundSetup ? '首次使用提醒 · 请阅读后点击“我知道了”' : '当前版本 ' + window.__sclpaScriptInstance.version + ' · 1.4.0-beta.5 主要改进'; const header=document.createElement('header');header.className='sclpa-release-header';header.append(heading,intro);const body=document.createElement('div');body.className='sclpa-release-body';dialog.append(header,body);
         const notes = [
-            ['面板空白与 CSP 兼容','隔离标签内容类名，使用 hidden 切换并重置滚动位置；样式兼容严格 CSP，移除 UI 内联样式属性。'],
-            ['更易用的悬浮面板','学习、设置、帮助重新分组；折叠后保留运行状态和启停按钮，记住位置与折叠状态，支持恢复位置、触屏拖动和脱敏诊断。'],
-            ['后台调度与全能托管','依次处理专业视频、公需视频、公需文章与两类考试；折叠界面仍继续运行，暂停和完成后释放保活资源。后台锁不保证阻止所有浏览器冻结或系统休眠。'],
-            ['视频加载与文章倍速','修复公需视频反复返回；加载失败有限恢复并跳过，保留未完成。视频与文章首次默认 6 倍，保留已有倍率设置；等待平台确认完成，冻结期间不补算阅读时长。'],
-            ['AI 模型与累计纠错','输入 DeepSeek Key 自动检测鉴权与可用模型，默认 deepseek-flash；错误答案累计排除，重试次数可设 0–3 次，0 次跳过重试。'],
-            ['可选本地题库','默认关闭，首次使用单独说明。按板块和测试保存，平台逐题确认才标为正确；支持层级预览、搜索、离线 ZIP、JSON/ZIP 导入和完整题目匹配。'],
-            ['提醒、资源与隐私','异常提示独立于面板显示，临时提示自动消失，桌面通知支持检测与回退。收敛媒体计时器、清理监听，题库与配置保存在本地；已保存的 Key 不回填输入框，保存后清空输入。诊断不含账号、Key、题干或完整链接。']
+            ['统一轻量生产力界面与语义通知','采用 Ant Design / Apple HIG 风格统一主面板、AI 助手、题库与弹窗视觉；通知卡片按状态分级着色并平滑入场，全能托管完成触发桌面通知。'],
+            ['本地题库：错答持久化与跨场去重','本地题库按标准题干+选项去重并持久化错答（wrongAnswers），刷新或跨场次不再重踩旧坑；保持逐题确认严格性，避免总分及格误标错题。'],
+            ['AI 直连答题与异常自动跳过','考试答题改用直连请求（不依赖手动面板 DOM），连续 3 次异常/无效答案自动跳过当前试卷并继续下一场，批末汇总列出跳过原因。'],
+            ['多 AI 服务商与答题通道分流','支持 DeepSeek、OpenAI、Gemini、硅基流动、火山方舟、Anthropic 及自定义 OpenAI 兼容接口；支持「题库 + AI / 仅 AI / 仅题库」三种答题通道。'],
+            ['错题重试联网检索增强','错题复核或重试时可自动触发联网检索（默认免费检索），为 AI 纠错提供外部参考依据。'],
+            ['可选切屏/失焦监听拦截','可在“设置 → 后台与提醒”开启拦截页面的切屏/失焦监听，减少部分播放器暂停（默认关闭，刷新生效）。'],
+            ['严格 CSP 兼容与隐私诊断','隔离标签内容类名，移除全部内联样式属性；支持 Markdown 清理与单题裸答案匹配；脱敏诊断不含任何 Key 或题目正文。']
         ];
         if (backgroundSetup) body.innerHTML = backgroundSetupGuide();
         else notes.forEach(([title,content])=>{const card=document.createElement('section');card.className='sclpa-release-card';const label=document.createElement('h3'),text=document.createElement('p');label.textContent=title;text.textContent=content;card.append(label,text);body.append(card);});
@@ -1644,7 +1843,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus({preventScroll:true});if(backgroundSetup)showFeatureAnnouncement();},{once:true});
         if(backgroundSetup)dialog.addEventListener('cancel',event=>event.preventDefault());
         dialog.addEventListener('click',event=>{if(backgroundSetup || event.target!==dialog)return;const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();});
-        const topClose=document.createElement('button');topClose.type='button';topClose.textContent='×';topClose.setAttribute('aria-label','关闭更新说明');Object.assign(topClose.style,{float:'right',padding:'0 10px',background:'transparent',color:'#176b60',fontSize:'24px'});topClose.onclick=()=>dialog.close();if(!backgroundSetup)header.prepend(topClose);
+        const topClose=document.createElement('button');topClose.type='button';topClose.textContent='×';topClose.className='sclpa-release-top-close';topClose.setAttribute('aria-label','关闭更新说明');topClose.onclick=()=>dialog.close();if(!backgroundSetup)header.prepend(topClose);
         document.body.append(dialog);dialog.showModal();heading.focus({preventScroll:true});body.scrollTop=0;
     }
 
@@ -1691,20 +1890,21 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
 
         try {
             installUiStyle(`
-#mode-switcher-panel{--ink:#203347;--muted:#65788a;--line:#dbe3e9;--accent:#176b60;position:fixed;right:16px;bottom:16px;width:480px;height:560px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);display:flex;flex-direction:column;background:#f4f7f8;color:var(--ink);border:1px solid #cedae0;border-radius:16px;box-shadow:0 12px 42px #16304726;z-index:2147483600;font:13px/1.55 'Segoe UI','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box}
-#mode-switcher-panel .sclpa-notification-test{margin-top:10px}#ai-helper-panel [hidden]{display:none!important}#ai-helper-panel .sclpa-ai-placeholder{color:#999}#ai-helper-panel .sclpa-ai-error{color:#dc3545}
-#mode-switcher-panel *{box-sizing:border-box}#mode-switcher-panel button,#mode-switcher-panel input,#mode-switcher-panel select{font:inherit}#mode-switcher-panel button{cursor:pointer}#mode-switcher-panel button:focus-visible,#mode-switcher-panel input:focus-visible,#mode-switcher-panel select:focus-visible{outline:2px solid #218477;outline-offset:2px}
-#mode-switcher-header{display:flex;align-items:center;gap:10px;padding:14px 16px;background:#e7efed;cursor:move;touch-action:none;flex:none;border-bottom:1px solid var(--line)}#mode-switcher-header .sclpa-brand{flex:1;min-width:0}#mode-switcher-header h3{margin:0;font-size:16px;letter-spacing:.02em}#mode-switcher-header small{color:#58736d;font-size:11px}#mode-switcher-header button{border:0;border-radius:8px;background:#ffffffc9;color:var(--ink);min-width:44px;height:36px;padding:0 10px;flex:none;white-space:nowrap;cursor:pointer}#mode-switcher-header button:hover{background:#fff}
-#mode-switcher-panel #compact-runtime-state{display:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:#32665c}#mode-switcher-panel #compact-service-btn{display:none}#mode-switcher-tabs{display:flex;gap:4px;padding:7px;background:#fff;border-bottom:1px solid var(--line);flex:none}#mode-switcher-panel .tab-btn{flex:1;border:0;border-radius:8px;padding:8px;background:transparent;color:var(--muted);font-weight:600}#mode-switcher-panel .tab-btn.active{color:var(--accent);background:#e8f3ef}
-#mode-switcher-content{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;padding:14px;scrollbar-width:thin}#mode-switcher-panel .sclpa-tab-pane{display:block}#mode-switcher-panel .sclpa-tab-pane[hidden]{display:none!important}#mode-switcher-panel .panel-section{background:#fff;border:1px solid var(--line);border-radius:11px;padding:13px;margin:0 0 12px}#mode-switcher-panel .section-title{font-size:13px;font-weight:700;margin:0 0 10px}#mode-switcher-panel .sclpa-hint{color:var(--muted);font-size:11px;margin:7px 0 0}#mode-switcher-panel .status-indicator{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-weight:600}#mode-switcher-panel .status-dot{width:8px;height:8px;border-radius:50%;background:#8796a0;flex:none}#mode-switcher-panel .status-dot.active{background:#1d8b62}#mode-switcher-panel .status-dot.paused{background:#c7832a}#mode-switcher-panel .panel-btn{display:block;width:100%;border:0;border-radius:8px;padding:10px 12px;font-weight:600;background:var(--accent);color:#fff}#mode-switcher-panel .service-btn-active{background:#e9efed;color:#31564d}#mode-switcher-panel .service-btn-paused{background:var(--accent);color:#fff}
-#mode-switcher-panel .nav-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}#mode-switcher-panel .nav-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:9px;padding:11px 12px;min-height:42px}#mode-switcher-panel .nav-btn:hover{border-color:#619b8e;background:#f4faf7}#mode-switcher-panel .nav-btn-arrow{color:#78968e}#mode-switcher-panel #nav-all-in-one-btn{background:#176b60;color:#fff;border:0;font-weight:700}#mode-switcher-panel #nav-all-in-one-btn .nav-btn-arrow{color:#d3eee3}#mode-switcher-panel .setting-row{margin:10px 0}#mode-switcher-panel .setting-row label{display:block;font-weight:600;margin:0 0 7px}#mode-switcher-panel .speed-slider-container{display:flex;gap:10px;align-items:center}#mode-switcher-panel #speed-slider{flex:1;min-width:0;accent-color:var(--accent)}#mode-switcher-panel #speed-display{font-weight:700;min-width:40px;color:var(--accent)}#mode-switcher-panel .api-key-input{width:100%;min-width:0;border:1px solid #c9d6dc;border-radius:7px;background:#fff;color:var(--ink);padding:9px;box-sizing:border-box}#mode-switcher-panel .api-key-status{padding:9px;margin-top:8px;font-size:11px;border-radius:7px;overflow-wrap:anywhere}#mode-switcher-panel .api-key-status.configured{background:#e7f3e9;color:#276138}#mode-switcher-panel .api-key-status.not-configured{background:#f3f1e8;color:#796a3a}#mode-switcher-panel .sqb-meta{font-size:11px;color:var(--muted)}#mode-switcher-panel .sqb-actions button,#mode-switcher-panel .sclpa-small-btn{border:1px solid var(--line);background:#fff;color:var(--accent);border-radius:7px;padding:7px 10px}
-#mode-switcher-panel .sclpa-guide{border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:9px;padding:0 12px}#mode-switcher-panel .sclpa-guide summary{font-weight:600;padding:12px 0;cursor:pointer;color:var(--ink)}#mode-switcher-panel .sclpa-guide p,#mode-switcher-panel .sclpa-guide li{color:#506476;margin:7px 0}#mode-switcher-panel .sclpa-guide ol,#mode-switcher-panel .sclpa-guide ul{padding-left:20px;margin:0 0 12px}#mode-switcher-panel a{color:var(--accent)}#mode-switcher-panel .sclpa-help-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}#mode-switcher-panel .sclpa-footer{padding:9px 14px;background:#edf2f3;border-top:1px solid var(--line);font-size:10px;color:var(--muted);flex:none}
-#mode-switcher-panel.collapsed{width:320px;height:72px}#mode-switcher-panel.collapsed #panel-reset-position{display:none}#mode-switcher-panel.collapsed #mode-switcher-tabs,#mode-switcher-panel.collapsed #mode-switcher-content,#mode-switcher-panel.collapsed .sclpa-footer,#mode-switcher-panel.collapsed .sclpa-brand small{display:none}#mode-switcher-panel.collapsed #compact-runtime-state{display:block}#mode-switcher-panel.collapsed #compact-service-btn{display:block;width:auto;font-size:11px}#mode-switcher-panel.collapsed #mode-switcher-header h3{font-size:13px}#mode-switcher-panel.collapsed #mode-switcher-header{border:0;padding:10px 12px;height:100%}
-#sclpa-message-stack{position:fixed;right:12px;bottom:12px;z-index:2147483645;width:min(330px,calc(100vw - 24px));display:flex;flex-direction:column;gap:8px;max-height:min(65vh,480px);overflow:auto;pointer-events:none;font:13px/1.6 'Segoe UI','Microsoft YaHei',sans-serif;color:#203347}#sclpa-message-stack>div{pointer-events:auto;background:#fff;border:1px solid #c6d8d1;border-left:4px solid #176b60;border-radius:11px;box-shadow:0 6px 24px #122d4026;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}#sclpa-message-stack button{font:inherit;border:1px solid #cbdad5;background:#edf5f1;color:#176b60;border-radius:7px;padding:6px 10px;cursor:pointer;margin:8px 6px 0 0}#sclpa-message-stack strong{display:block;font-size:14px}
-#sclpa-release-notice{position:fixed!important;inset:auto 16px 16px auto!important;margin:0!important;width:330px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);overflow:auto;z-index:2147483646;box-sizing:border-box;background:#fff;color:#203347;border:1px solid #c6d8d1;border-left:4px solid #176b60;border-radius:12px;padding:16px;box-shadow:0 8px 28px #122d4033;font:13px/1.6 'Segoe UI','Microsoft YaHei',sans-serif}#sclpa-release-notice strong{display:block;margin:0 0 5px;font-size:15px}#sclpa-release-notice button{font:inherit;border:1px solid #cbdad5;border-radius:7px;background:#edf5f1;color:#176b60;padding:8px 12px;margin:12px 8px 0 0;cursor:pointer}#sclpa-release-notice button:first-of-type{background:#176b60;color:#fff}
-#sclpa-release-dialog{position:fixed!important;inset:0!important;margin:auto!important;width:640px!important;max-width:calc(100vw - 32px)!important;height:620px!important;max-height:calc(100dvh - 32px)!important;padding:0!important;box-sizing:border-box;overflow:hidden;background:#f7faf8;border:1px solid #cbdcd3;border-radius:15px;box-shadow:0 24px 80px #0d2c3a4d;color:#203347;font:14px/1.7 'Segoe UI','Microsoft YaHei',sans-serif}#sclpa-release-dialog[open]{display:flex!important;flex-direction:column}#sclpa-release-dialog *{box-sizing:border-box}#sclpa-release-dialog::backdrop{background:#18303980}#sclpa-release-dialog .sclpa-release-header{flex:none;padding:18px 22px;border-bottom:1px solid #dde8e1}#sclpa-release-dialog .sclpa-release-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:6px 22px}#sclpa-release-dialog .sclpa-release-footer{flex:none;padding:12px 22px;text-align:right;border-top:1px solid #dde8e1}#sclpa-release-dialog h2{margin:0 0 4px;font-size:20px}#sclpa-release-dialog h3{margin:0 0 6px;font-size:14px;color:#176b60}#sclpa-release-dialog .sclpa-release-card{background:#fff;border:1px solid #dde8e1;border-radius:10px;padding:14px;margin:12px 0}#sclpa-release-dialog p{margin:5px 0}#sclpa-release-dialog button{border:0;border-radius:8px;background:#176b60;color:white;padding:9px 18px;font:inherit;cursor:pointer}
+#mode-switcher-panel{--ink:#0f172a;--muted:#64748b;--line:#e5e9f0;--surface:#ffffff;--canvas:#f5f7fa;--accent:#1677ff;--accent-hover:#0958d9;--accent-soft:#e6f4ff;--success:#10b981;--warn:#f59e0b;--danger:#ef4444;position:fixed;right:16px;bottom:16px;width:480px;height:560px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);display:flex;flex-direction:column;background:var(--canvas);color:var(--ink);border:1px solid rgba(15,23,42,.09);border-radius:16px;box-shadow:0 16px 48px rgba(15,23,42,.16),0 2px 8px rgba(15,23,42,.06);z-index:2147483600;font:13px/1.55 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI Variable','Microsoft YaHei',sans-serif;overflow:hidden;box-sizing:border-box}
+#mode-switcher-panel #ai-model-custom-input{margin-top:6px}#mode-switcher-panel .sclpa-toggle-label{display:flex;align-items:center;gap:8px;font-weight:500;cursor:pointer}#mode-switcher-panel .sclpa-notification-test{margin-top:10px}#ai-helper-panel [hidden]{display:none!important}#ai-helper-panel .sclpa-ai-placeholder{color:#94a3b8}#ai-helper-panel .sclpa-ai-error{color:#dc2626}
+#mode-switcher-panel *{box-sizing:border-box}#mode-switcher-panel button,#mode-switcher-panel input,#mode-switcher-panel select{font:inherit}#mode-switcher-panel button{cursor:pointer}#mode-switcher-panel button:focus-visible,#mode-switcher-panel input:focus-visible,#mode-switcher-panel select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#mode-switcher-header{display:flex;align-items:center;gap:8px;padding:13px 16px;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);cursor:move;touch-action:none;flex:none;border-bottom:1px solid var(--line)}#mode-switcher-header .sclpa-brand{flex:1;min-width:0}#mode-switcher-header h3{margin:0;font-size:15px;font-weight:600;letter-spacing:-.01em;color:var(--ink)}#mode-switcher-header small{display:inline-block;margin-top:2px;color:var(--muted);font-size:11px}#mode-switcher-header button{border:1px solid var(--line);border-radius:8px;background:#f8fafc;color:var(--ink);min-width:44px;height:36px;padding:0 10px;flex:none;white-space:nowrap;font-size:12px;font-weight:500;transition:all .15s ease}#mode-switcher-header button:hover{background:#eef2f6;border-color:#cbd5e1}
+#mode-switcher-panel #compact-runtime-state{display:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--accent);font-weight:500}#mode-switcher-panel #compact-service-btn{display:none}#mode-switcher-tabs{display:flex;gap:4px;padding:5px;margin:10px 14px 2px;background:#e9eef4;border-radius:10px;flex:none}#mode-switcher-panel .tab-btn{flex:1;border:0;border-radius:7px;padding:7px 8px;background:transparent;color:var(--muted);font-weight:600;font-size:12px;transition:all .15s ease}#mode-switcher-panel .tab-btn:hover{color:var(--ink)}#mode-switcher-panel .tab-btn.active{color:var(--accent);background:var(--surface);box-shadow:0 1px 3px rgba(15,23,42,.08)}
+#mode-switcher-content{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;padding:12px 14px 14px;scrollbar-width:thin}#mode-switcher-panel .sclpa-tab-pane{display:block}#mode-switcher-panel .sclpa-tab-pane[hidden]{display:none!important}#mode-switcher-panel .panel-section{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;margin:0 0 10px;box-shadow:0 1px 2px rgba(15,23,42,.03)}#mode-switcher-panel .section-title{font-size:13px;font-weight:600;color:var(--ink);margin:0 0 10px}#mode-switcher-panel .sclpa-hint{color:var(--muted);font-size:11px;margin:7px 0 0;line-height:1.5}#mode-switcher-panel .status-indicator{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-weight:600;font-size:13px}#mode-switcher-panel .status-dot{width:8px;height:8px;border-radius:50%;background:#94a3b8;flex:none}#mode-switcher-panel .status-dot.active{background:var(--success);box-shadow:0 0 0 3px rgba(16,185,129,.18)}#mode-switcher-panel .status-dot.paused{background:var(--warn);box-shadow:0 0 0 3px rgba(245,158,11,.18)}#mode-switcher-panel .panel-btn{display:block;width:100%;border:0;border-radius:8px;padding:9px 14px;min-height:36px;font-weight:600;background:var(--accent);color:#fff;transition:all .15s ease}#mode-switcher-panel .panel-btn:hover{background:var(--accent-hover)}#mode-switcher-panel .service-btn-active{background:#f1f5f9;color:#334155;border:1px solid var(--line)}#mode-switcher-panel .service-btn-active:hover{background:#e2e8f0}#mode-switcher-panel .service-btn-paused{background:var(--accent);color:#fff}
+#mode-switcher-panel .nav-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}#mode-switcher-panel .nav-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:9px;padding:10px 12px;min-height:40px;font-weight:500;transition:all .15s ease}#mode-switcher-panel .nav-btn:hover{border-color:#93c5fd;background:#f8fbff;color:var(--accent-hover)}#mode-switcher-panel .nav-btn-arrow{color:#94a3b8;font-size:12px}#mode-switcher-panel #nav-all-in-one-btn{background:linear-gradient(135deg,#1677ff 0%,#0958d9 100%);color:#fff;border:0;font-weight:600;box-shadow:0 2px 8px rgba(22,119,255,.26)}#mode-switcher-panel #nav-all-in-one-btn:hover{filter:brightness(1.05)}#mode-switcher-panel #nav-all-in-one-btn .nav-btn-arrow{color:rgba(255,255,255,.85)}#mode-switcher-panel .setting-row{margin:10px 0}#mode-switcher-panel .setting-row label{display:block;font-weight:600;font-size:12px;color:#334155;margin:0 0 6px}#mode-switcher-panel .speed-slider-container{display:flex;gap:10px;align-items:center}#mode-switcher-panel #speed-slider{flex:1;min-width:0;accent-color:var(--accent)}#mode-switcher-panel #speed-display{font-weight:700;font-variant-numeric:tabular-nums;min-width:42px;color:var(--accent)}#mode-switcher-panel .api-key-input{width:100%;min-width:0;border:1px solid #d5dce6;border-radius:8px;background:#fff;color:var(--ink);padding:8px 10px;min-height:36px;box-sizing:border-box;transition:border-color .15s ease,box-shadow .15s ease}#mode-switcher-panel .api-key-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(22,119,255,.14)}#mode-switcher-panel .api-key-status{padding:9px 11px;margin-top:8px;font-size:11px;border-radius:8px;overflow-wrap:anywhere}#mode-switcher-panel .api-key-status.configured{background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0}#mode-switcher-panel .api-key-status.not-configured{background:#fffbeb;color:#92400e;border:1px solid #fde68a}#mode-switcher-panel .sqb-meta{font-size:11px;color:var(--muted)}#mode-switcher-panel .sqb-actions button,#mode-switcher-panel .sclpa-small-btn{border:1px solid var(--line);background:#fff;color:var(--accent);border-radius:8px;padding:6px 11px;font-weight:500;transition:all .15s ease}#mode-switcher-panel .sqb-actions button:hover,#mode-switcher-panel .sclpa-small-btn:hover{background:var(--accent-soft);border-color:#93c5fd}
+#mode-switcher-panel .sclpa-guide{border:1px solid var(--line);border-radius:10px;background:var(--surface);margin-bottom:8px;padding:0 12px}#mode-switcher-panel .sclpa-guide summary{font-weight:600;padding:11px 0;cursor:pointer;color:var(--ink)}#mode-switcher-panel .sclpa-guide p,#mode-switcher-panel .sclpa-guide li{color:#475569;margin:7px 0}#mode-switcher-panel .sclpa-guide ol,#mode-switcher-panel .sclpa-guide ul{padding-left:20px;margin:0 0 12px}#mode-switcher-panel a{color:var(--accent)}#mode-switcher-panel .sclpa-help-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}#mode-switcher-panel .sclpa-footer{padding:8px 14px;background:#eef2f6;border-top:1px solid var(--line);font-size:11px;color:var(--muted);flex:none}
+#mode-switcher-panel.collapsed{width:320px;height:72px}#mode-switcher-panel.collapsed #panel-reset-position{display:none}#mode-switcher-panel.collapsed #mode-switcher-tabs,#mode-switcher-panel.collapsed #mode-switcher-content,#mode-switcher-panel.collapsed .sclpa-footer,#mode-switcher-panel.collapsed .sclpa-brand small{display:none}#mode-switcher-panel.collapsed #compact-runtime-state{display:block}#mode-switcher-panel.collapsed #compact-service-btn{display:block;width:auto;font-size:12px}#mode-switcher-panel.collapsed #mode-switcher-header h3{font-size:13px}#mode-switcher-panel.collapsed #mode-switcher-header{border:0;padding:10px 12px;height:100%}
+@keyframes sclpaToastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+#sclpa-message-stack{position:fixed;right:12px;bottom:12px;z-index:2147483645;width:min(340px,calc(100vw - 24px));display:flex;flex-direction:column;gap:8px;max-height:min(65vh,480px);overflow:auto;pointer-events:none;font:13px/1.55 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI Variable','Microsoft YaHei',sans-serif;color:#0f172a}#sclpa-message-stack>div{pointer-events:auto;background:#ffffff;border:1px solid rgba(15,23,42,.08);border-left:4px solid #1677ff;border-radius:12px;box-shadow:0 12px 32px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.05);padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;animation:sclpaToastIn .18s ease-out}#sclpa-message-stack>div.sclpa-notice--success{border-left-color:#10b981}#sclpa-message-stack>div.sclpa-notice--warn{border-left-color:#f59e0b}#sclpa-message-stack>div.sclpa-notice--error{border-left-color:#ef4444}#sclpa-message-stack>div.sclpa-notice--info{border-left-color:#1677ff}#sclpa-message-stack .sclpa-notice-body{color:#1e293b}#sclpa-message-stack button,#sclpa-message-stack .sclpa-notice-close{font:inherit;font-size:12px;font-weight:500;border:1px solid #dbe3ee;background:#f8fafc;color:#1677ff;border-radius:7px;padding:5px 12px;cursor:pointer;margin:10px 6px 0 0;transition:all .15s ease}#sclpa-message-stack button:hover,#sclpa-message-stack .sclpa-notice-close:hover{background:#e6f4ff;border-color:#93c5fd}#sclpa-message-stack strong{display:block;font-size:14px}
+#sclpa-release-notice{position:fixed!important;inset:auto 16px 16px auto!important;margin:0!important;width:336px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);overflow:auto;z-index:2147483646;box-sizing:border-box;background:#fff;color:#0f172a;border:1px solid rgba(15,23,42,.08);border-left:4px solid #1677ff;border-radius:12px;padding:16px;box-shadow:0 12px 36px rgba(15,23,42,.18);font:13px/1.6 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI Variable','Microsoft YaHei',sans-serif}#sclpa-release-notice strong{display:block;margin:0 0 5px;font-size:15px}#sclpa-release-notice button{font:inherit;border:1px solid #dbe3ee;border-radius:8px;background:#f8fafc;color:#1677ff;font-weight:500;padding:7px 12px;margin:12px 8px 0 0;cursor:pointer}#sclpa-release-notice button:first-of-type{background:#1677ff;border-color:#1677ff;color:#fff}
+#sclpa-release-dialog{position:fixed!important;inset:0!important;margin:auto!important;width:640px!important;max-width:calc(100vw - 32px)!important;height:620px!important;max-height:calc(100dvh - 32px)!important;padding:0!important;box-sizing:border-box;overflow:hidden;background:#f5f7fa;border:1px solid rgba(15,23,42,.08);border-radius:16px;box-shadow:0 24px 80px rgba(15,23,42,.26);color:#0f172a;font:14px/1.65 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI Variable','Microsoft YaHei',sans-serif}#sclpa-release-dialog[open]{display:flex!important;flex-direction:column}#sclpa-release-dialog *{box-sizing:border-box}#sclpa-release-dialog::backdrop{background:rgba(15,23,42,.48);backdrop-filter:blur(4px)}#sclpa-release-dialog .sclpa-release-header{flex:none;padding:18px 22px;background:#fff;border-bottom:1px solid #e5e9f0}#sclpa-release-dialog .sclpa-release-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:8px 22px}#sclpa-release-dialog .sclpa-release-footer{flex:none;padding:12px 22px;background:#fff;text-align:right;border-top:1px solid #e5e9f0}#sclpa-release-dialog h2{margin:0 0 4px;font-size:19px;font-weight:600}#sclpa-release-dialog h3{margin:0 0 6px;font-size:14px;font-weight:600;color:#1677ff}#sclpa-release-dialog .sclpa-release-card{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:14px;margin:10px 0}#sclpa-release-dialog p{margin:5px 0;color:#334155}#sclpa-release-dialog button{border:0;border-radius:8px;background:#1677ff;color:#fff;padding:8px 18px;font:inherit;font-weight:500;cursor:pointer}#sclpa-release-dialog .sclpa-release-top-close{float:right;padding:0 10px;background:transparent;color:#64748b;font-size:22px}
 
-#ai-helper-panel{max-height:calc(100dvh - 24px);overflow:auto}#ai-helper-header{touch-action:none}@media(max-width:480px){#mode-switcher-panel{right:12px;bottom:12px}#mode-switcher-content{padding:10px}#mode-switcher-panel .panel-section{padding:11px}#mode-switcher-header{gap:6px;padding:12px}#mode-switcher-header h3{font-size:14px}#mode-switcher-header small{display:none}#mode-switcher-header button{padding:0 8px}}
+#ai-helper-panel{max-height:calc(100dvh - 24px);overflow:auto}#ai-helper-header{touch-action:none}@media(max-width:480px){#mode-switcher-panel{right:12px;bottom:12px}#mode-switcher-content{padding:10px}#mode-switcher-panel .panel-section{padding:11px}#mode-switcher-header{gap:6px;padding:11px 12px}#mode-switcher-header h3{font-size:14px}#mode-switcher-header small{display:none}#mode-switcher-header button{padding:0 8px}}
 @media(prefers-reduced-motion:reduce){#mode-switcher-panel *,#sclpa-message-stack *{animation:none!important;transition:none!important}}
 `);
 
@@ -1720,17 +1920,17 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
  <div class="panel-section"><div class="section-title">只处理一个板块</div><div class="nav-grid"><button type="button" id="nav-specialized-btn" class="nav-btn"><span class="nav-btn-text">专业视频</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-public-video-btn" class="nav-btn"><span class="nav-btn-text">公需视频</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-public-article-btn" class="nav-btn"><span class="nav-btn-text">公需文章</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-specialized-exam-btn" class="nav-btn"><span class="nav-btn-text">专业考试</span><span class="nav-btn-arrow">→</span></button><button type="button" id="nav-public-exam-btn" class="nav-btn"><span class="nav-btn-text">公需考试</span><span class="nav-btn-arrow">→</span></button><button type="button" id="open-ai-helper-btn" class="nav-btn"><span class="nav-btn-text">手动提问</span><span class="nav-btn-arrow">↗</span></button></div><p class="sclpa-hint">手动切换学习板块会结束全能托管；服务启停单独控制。</p></div>
 </div>
 <div class="sclpa-tab-pane" hidden id="tab-settings" role="tabpanel">
- <div class="panel-section"><div class="section-title">学习与考试</div><div class="setting-row"><label for="speed-slider">学习倍速 · 视频与文章</label><div class="speed-slider-container"><input type="range" id="speed-slider" min="1" max="16" step="0.5" value="${currentPlaybackRate}"><span id="speed-display">${currentPlaybackRate}x</span></div><p class="sclpa-hint">首次默认 6 倍，可调 1–16 倍；以平台保存的进度为准。</p></div><div class="setting-row"><label for="exam-retry-input">考试失败后的重试次数</label><input type="number" id="exam-retry-input" class="api-key-input" min="0" max="3" step="1" value="${normalizeExamRetryLimit(GM_getValue('sclpa_exam_max_retries', 3))}"><p class="sclpa-hint">0 次跳过重试，最多 3 次；纠错会携带本轮累计错误答案。</p></div></div>
- <div class="panel-section"><div class="section-title">AI 答题</div><div class="setting-row"><label for="api-key-input">DeepSeek API Key</label><input type="password" id="api-key-input" class="api-key-input" placeholder="请输入您的 API Key" autocomplete="off" spellcheck="false" value=""><div id="api-key-status" role="status" aria-live="polite" class="api-key-status not-configured">未配置 API Key</div></div><button type="button" id="api-key-save-btn" class="panel-btn">保存并检测</button><div class="setting-row"><label for="ai-model-select">答题模型</label><select id="ai-model-select" class="api-key-input" disabled></select><p class="sclpa-hint">默认 deepseek-flash；输入 Key 后自动获取模型，选择后立即用于后续答题。</p></div></div>
- <div class="panel-section" id="sclpa-background-settings"><div class="section-title">后台与提醒</div><div id="runtime-keep-awake-status" class="sclpa-hint" role="status">尝试保活</div><p class="sclpa-hint">运行时尝试保活，暂停即释放。面板折叠不会暂停任务；系统休眠仍可能中断。</p><button type="button" id="test-background-notification-btn" class="sclpa-small-btn sclpa-notification-test">测试桌面通知</button><p class="sclpa-hint">异常页面提醒不受折叠影响。桌面横幅需浏览器或脚本管理器及系统允许通知。</p></div>
+ <div class="panel-section"><div class="section-title">学习与考试</div><div class="setting-row"><label for="speed-slider">学习倍速 · 视频与文章</label><div class="speed-slider-container"><input type="range" id="speed-slider" min="1" max="16" step="0.5" value="${currentPlaybackRate}"><span id="speed-display">${currentPlaybackRate}x</span></div><p class="sclpa-hint">首次默认 6 倍，可调 1–16 倍；以平台保存的进度为准。</p></div><div class="setting-row"><label for="exam-retry-input">考试失败后的重试次数</label><input type="number" id="exam-retry-input" class="api-key-input" min="0" max="3" step="1" value="${normalizeExamRetryLimit(GM_getValue('sclpa_exam_max_retries', 3))}"><p class="sclpa-hint">0 次跳过重试，最多 3 次；纠错会携带本轮累计错误答案。</p></div><div class="setting-row"><label for="answer-channel-select">答题通道模式</label><select id="answer-channel-select" class="api-key-input"><option value="bank_plus_ai">题库 + AI（优先本地题库，未命中用 AI）</option><option value="ai_only">仅 AI（跳过本地题库）</option><option value="bank_only">仅题库（不消耗 API，未命中则暂停/跳过）</option></select><p class="sclpa-hint">已有完整题库时可选“仅题库”零成本答题。</p></div></div>
+ <div class="panel-section"><div class="section-title">AI 答题</div><div class="setting-row"><label for="ai-provider-select">AI 服务商</label><select id="ai-provider-select" class="api-key-input">${AI_PROVIDERS.map(p => `<option value="${p.id}">${p.label}</option>`).join('')}</select></div><div class="setting-row"><label for="ai-base-url-input">接口地址 (Base URL)</label><input type="url" id="ai-base-url-input" class="api-key-input" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false" value=""><p class="sclpa-hint">支持任意 OpenAI 兼容或 Anthropic 接口；自定义中转请填写到 /v1 或根路径。</p></div><div class="setting-row"><label for="api-key-input">API Key</label><input type="password" id="api-key-input" class="api-key-input" placeholder="请输入您的 API Key" autocomplete="off" spellcheck="false" value=""><div id="api-key-status" role="status" aria-live="polite" class="api-key-status not-configured">未配置 API Key</div></div><button type="button" id="api-key-save-btn" class="panel-btn">保存并检测</button><div class="setting-row"><label for="ai-model-select">答题模型</label><select id="ai-model-select" class="api-key-input" disabled></select><input type="text" id="ai-model-custom-input" class="api-key-input" placeholder="或直接输入自定义模型 ID（如接入点 ID）" autocomplete="off" spellcheck="false" value=""><p class="sclpa-hint">自动获取列表后可下拉选择，也可手动输入自定义模型 ID。</p></div><div class="setting-row"><label for="ai-retry-search-select">错题重试联网检索</label><select id="ai-retry-search-select" class="api-key-input"><option value="local_free">本地免费联网检索（推荐）</option><option value="deepseek_official">DeepSeek 官方联网工具（回退本地）</option><option value="off">关闭</option></select><p class="sclpa-hint">仅在错题复核或重试时触发，自动抓取参考摘要辅助纠错。</p></div></div>
+ <div class="panel-section" id="sclpa-background-settings"><div class="section-title">后台与提醒</div><div id="runtime-keep-awake-status" class="sclpa-hint" role="status">尝试保活</div><p class="sclpa-hint">运行时尝试保活，暂停即释放。面板折叠不会暂停任务；系统休眠仍可能中断。</p><div class="setting-row"><label class="sclpa-toggle-label"><input type="checkbox" id="sclpa-block-blur-toggle"><span>拦截页面切屏/失焦监听（可选防暂停，刷新生效）</span></label></div><button type="button" id="test-background-notification-btn" class="sclpa-small-btn sclpa-notification-test">测试桌面通知</button><p class="sclpa-hint">异常页面提醒不受折叠影响。桌面横幅需浏览器或脚本管理器及系统允许通知。</p></div>
 </div>
 <div class="sclpa-tab-pane" hidden id="tab-tutorial" role="tabpanel">
  <div class="sclpa-help-actions"><button type="button" id="show-release-notes-btn" class="sclpa-small-btn">查看新功能</button><button type="button" id="copy-diagnostics-btn" class="sclpa-small-btn">复制脱敏诊断</button></div>
- <details class="sclpa-guide" open><summary>第一次使用 · 三步开始</summary><ol><li>登录学习平台，选择年度并进入学习页面，确认助手显示“服务运行中”。</li><li>在“设置”调整学习倍速；需要 AI 答题时填入自己的 Key，检测后保存。</li><li>回到“学习”，选择“全能托管”或单个板块。可随时暂停，折叠面板也会继续运行。</li></ol></details>
+ <details class="sclpa-guide" open><summary>第一次使用 · 三步开始</summary><ol><li>登录学习平台，选择年度并进入学习页面，确认助手显示“服务运行中”。</li><li>在“设置”调整学习倍速；需要 AI 答题时选择服务商并填入自己的 Key，检测后保存。</li><li>回到“学习”，选择“全能托管”或单个板块。可随时暂停，折叠面板也会继续运行。</li></ol></details>
  <details class="sclpa-guide"><summary>全能托管与手动切换</summary><p>按专业视频、公需视频、公需文章、专业考试、公需考试依次处理。当前板块确认无待处理任务后再前进；结束会停止服务。手动选择板块会结束全能托管，不会替你开启暂停的服务。</p><p>遇到登录失效、验证码或持续异常时，根据页面提醒处理，最后核对平台记录。</p></details>
  <details class="sclpa-guide" id="background-setup-guide"><summary>后台使用前：防冻结设置</summary>${backgroundSetupGuide()}</details>
  <details class="sclpa-guide"><summary>倍速、后台与折叠</summary><p>视频和公需文章共用学习倍速。首次默认 6 倍，范围 1–16 倍。文章等待平台确认完成后才返回。</p><p>折叠只收起界面，学习、切页、答题、提醒和保活继续工作。服务运行时尝试申请后台锁和屏幕唤醒锁，暂停会释放；浏览器冻结或系统休眠无法保证被完全阻止，恢复后不会补算冻结期间的阅读时长。</p></details>
- <details class="sclpa-guide"><summary>AI Key、模型与错题重试</summary><p>Key 仅保存在本地脚本管理器中。输入后自动检测鉴权和模型列表，点击“保存并检测”应用；默认 deepseek-flash，可在下拉框更换。模型列表检测成功不代表余额充足。</p><p>未命中题库的题会发送给 DeepSeek。失败重试可设 0–3 次，累计已知错误答案用于排除；AI 答案仍需核对。<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">获取自己的 API Key</a></p></details>
+ <details class="sclpa-guide"><summary>AI 服务商、答题通道与错题检索</summary><p>Key 仅保存在本地脚本管理器中。支持 DeepSeek、OpenAI、Gemini、硅基流动、火山方舟、Anthropic 及自定义接口；支持「题库 + AI / 仅 AI / 仅题库」三种答题通道。</p><p>错题重试时可开启联网检索辅助纠错；失败重试可设 0–3 次，累计错答会持久保存在本地题库中。<a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">获取 DeepSeek API Key</a></p></details>
  <details class="sclpa-guide"><summary>本地题库 · 记录、预览与导入</summary><p>自动保存默认关闭，首次使用会单独说明。开启后按板块和测试归档；只有平台逐题确认的答案标为正确，未确认显示“未得出”。</p><p>设置中可搜索、预览、导出 ZIP，解压后打开 index.html 离线查看；同格式 JSON/ZIP 可导入为预设题库。匹配完整题干和选项，不要求目录对应；冲突或未确认的答案不会自动使用。关闭记录不影响已有题库检索。</p></details>
  <details class="sclpa-guide"><summary>加载卡住、异常与通知</summary><p>视频持续加载失败时有限重试并跳过，保留未完成状态；反复失败会提醒或暂停。请稍后检查被跳过的课程。</p><p>在设置中测试桌面通知。页面临时回执会自动消失，异常提醒可点“我知道了”；折叠面板后仍可见。真实桌面横幅受浏览器、管理器和系统设置影响。</p></details>
  <details class="sclpa-guide"><summary>面板位置与隐私</summary><p>可拖动标题栏，触屏也支持；折叠状态和位置会记住，“恢复位置”按钮恢复右下角，缩小窗口时会把面板留在屏幕内。</p><p>“复制脱敏诊断”只包含脚本版本、功能状态与资源计数，不含账号、Key、题干或完整页面链接。提交截图时仍请自行遮住个人信息。题库导出含题目正文，请自行保管。</p></details>
@@ -1840,6 +2040,23 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                 });
             }
 
+            const answerChannelSelect = document.getElementById('answer-channel-select');
+            if (answerChannelSelect) {
+                answerChannelSelect.value = getAnswerChannelMode();
+                answerChannelSelect.addEventListener('change', () => {
+                    GM_setValue('sclpa_answer_channel', answerChannelSelect.value || 'bank_plus_ai');
+                });
+            }
+
+            const blockBlurToggle = document.getElementById('sclpa-block-blur-toggle');
+            if (blockBlurToggle) {
+                blockBlurToggle.checked = GM_getValue('sclpa_block_page_blur', false) === true;
+                blockBlurToggle.addEventListener('change', () => {
+                    GM_setValue('sclpa_block_page_blur', blockBlurToggle.checked);
+                    showAutomationNotice('切屏/失焦拦截设置已保存，刷新页面后生效。', { autoHideMs: 4000 });
+                });
+            }
+
             mountDeepseekSettings();
 
             // Navigation buttons
@@ -1933,7 +2150,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         try {
             if (!isAiStyleInstalled) {
             installUiStyle(`
-                /* AI Helper Panel - Fluent Design */
+                /* AI Helper Panel - Unified Light Productivity Design */
                 #ai-helper-panel {
                     position: fixed;
                     box-sizing: border-box;
@@ -1942,101 +2159,103 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                     width: 400px;
                     max-width: 90vw;
                     background: #FFFFFF;
-                    border-radius: 8px;
-                    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.08);
+                    border-radius: 16px;
+                    box-shadow: 0 16px 48px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06);
                     z-index: 99999;
-                    font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+                    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI Variable', 'Microsoft YaHei', sans-serif;
                     display: flex;
                     flex-direction: column;
                     overflow: hidden;
-                    transition: all 0.2s ease;
-                    border: 1px solid rgba(0, 0, 0, 0.06);
+                    transition: box-shadow 0.2s ease;
+                    border: 1px solid rgba(15, 23, 42, 0.09);
                 }
-                
+
                 #ai-helper-panel:hover {
-                    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16), 0 4px 12px rgba(0, 0, 0, 0.1);
+                    box-shadow: 0 20px 56px rgba(15, 23, 42, 0.20), 0 4px 12px rgba(15, 23, 42, 0.08);
                 }
-                
+
                 #ai-helper-header {
-                    padding: 14px 20px;
-                    background: #F3F2F1;
-                    color: #323130;
+                    padding: 13px 18px;
+                    background: #F8FAFC;
+                    color: #0F172A;
                     font-weight: 600;
                     cursor: move;
                     user-select: none;
                     display: flex;
                     justify-content: space-between;
                     align-items: center;
-                    border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+                    border-bottom: 1px solid #E5E9F0;
                 }
-                
+
                 #ai-helper-header h3 {
                     margin: 0;
                     font-size: 14px;
                     display: flex;
                     align-items: center;
-                    gap: 10px;
+                    gap: 8px;
                     letter-spacing: -0.01em;
                 }
-                
+
                 #ai-helper-close-btn {
                     background: transparent;
                     border: none;
-                    color: #605E5C;
-                    font-size: 18px;
+                    color: #64748B;
+                    font-size: 16px;
                     cursor: pointer;
-                    padding: 4px 12px;
-                    border-radius: 4px;
+                    padding: 4px 10px;
+                    border-radius: 8px;
                     transition: all 0.15s ease;
                     line-height: 1;
                 }
-                
+
                 #ai-helper-close-btn:hover {
-                    background: rgba(0, 0, 0, 0.05);
-                    color: #323130;
+                    background: #E2E8F0;
+                    color: #0F172A;
                 }
-                
+
                 #ai-helper-content {
-                    padding: 20px;
+                    padding: 16px;
                     background: #FFFFFF;
                     display: flex;
                     flex-direction: column;
-                    gap: 16px;
+                    gap: 12px;
                 }
-                
+
                 #ai-helper-textarea {
                     width: 100%;
                     box-sizing: border-box;
                     height: 120px;
-                    padding: 12px;
-                    border: 1px solid #E1DFDD;
-                    border-radius: 4px;
+                    padding: 11px 12px;
+                    border: 1px solid #D5DCE6;
+                    border-radius: 10px;
                     resize: vertical;
-                    font-size: 14px;
-                    transition: all 0.15s ease;
+                    font-size: 13px;
+                    transition: border-color 0.15s ease, box-shadow 0.15s ease;
                     font-family: inherit;
-                    color: #323130;
-                    line-height: 1.5;
+                    color: #0F172A;
+                    background: #F8FAFC;
+                    line-height: 1.55;
                 }
-                
+
                 #ai-helper-textarea:focus {
                     outline: none;
-                    border-color: #0078D4;
-                    box-shadow: 0 0 0 2px rgba(0, 120, 212, 0.2);
+                    border-color: #1677FF;
+                    background: #FFFFFF;
+                    box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.14);
                 }
-                
+
                 #ai-helper-textarea::placeholder {
-                    color: #A19F9D;
+                    color: #94A3B8;
                 }
-                
+
                 #ai-helper-submit-btn {
-                    padding: 12px 24px;
-                    background: #0078D4;
+                    padding: 10px 20px;
+                    background: #1677FF;
                     color: #FFFFFF;
                     border: none;
-                    border-radius: 4px;
+                    border-radius: 9px;
                     cursor: pointer;
-                    font-size: 14px;
+                    font-size: 13px;
                     font-weight: 600;
                     transition: all 0.15s ease;
                     display: flex;
@@ -2044,29 +2263,22 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                     justify-content: center;
                     gap: 8px;
                     font-family: inherit;
-                    letter-spacing: 0.01em;
                 }
-                
+
                 #ai-helper-submit-btn:hover {
-                    background: #106EBE;
-                    transform: translateY(-1px);
+                    background: #0958D9;
                 }
-                
-                #ai-helper-submit-btn:active {
-                    transform: translateY(0);
-                }
-                
+
                 #ai-helper-submit-btn:disabled {
-                    background: #E1DFDD;
-                    color: #A19F9D;
+                    background: #E2E8F0;
+                    color: #94A3B8;
                     cursor: not-allowed;
-                    transform: none;
                 }
-                
+
                 #ai-helper-result {
-                    padding: 14px;
-                    background: #F3F2F1;
-                    border-radius: 4px;
+                    padding: 12px;
+                    background: #F8FAFC;
+                    border-radius: 10px;
                     min-height: 80px;
                     max-height: 250px;
                     overflow-y: auto;
@@ -2074,67 +2286,64 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                     word-wrap: break-word;
                     font-size: 13px;
                     line-height: 1.6;
-                    border: 1px solid rgba(0, 0, 0, 0.04);
+                    color: #1E293B;
+                    border: 1px solid #E5E9F0;
                 }
-                
+
                 #ai-helper-result::-webkit-scrollbar {
-                    width: 8px;
+                    width: 6px;
                 }
-                
+
                 #ai-helper-result::-webkit-scrollbar-track {
-                    background: #F3F2F1;
+                    background: transparent;
                 }
-                
+
                 #ai-helper-result::-webkit-scrollbar-thumb {
-                    background: #C8C8C8;
+                    background: #CBD5E1;
                     border-radius: 4px;
                 }
-                
-                #ai-helper-result::-webkit-scrollbar-thumb:hover {
-                    background: #A8A8A8;
-                }
-                
+
                 #ai-key-warning {
-                    color: #8A6914;
-                    font-size: 13px;
-                    padding: 12px;
-                    background: #FFF4CE;
-                    border-radius: 4px;
+                    color: #92400E;
+                    font-size: 12px;
+                    padding: 10px 12px;
+                    background: #FFFBEB;
+                    border-radius: 9px;
                     display: flex;
                     align-items: flex-start;
                     gap: 8px;
-                    border: 1px solid #FCEFC4;
+                    border: 1px solid #FDE68A;
                     line-height: 1.5;
                 }
-                
+
                 .ai-thinking {
                     display: flex;
                     align-items: center;
-                    gap: 12px;
-                    color: #0078D4;
+                    gap: 10px;
+                    color: #1677FF;
                 }
-                
+
                 .ai-thinking-dot {
                     display: flex;
                     gap: 4px;
                 }
-                
+
                 .ai-thinking-dot span {
-                    width: 8px;
-                    height: 8px;
-                    background: #0078D4;
+                    width: 7px;
+                    height: 7px;
+                    background: #1677FF;
                     border-radius: 50%;
                     animation: fluentBounce 1.4s infinite ease-in-out both;
                 }
-                
+
                 .ai-thinking-dot span:nth-child(1) {
                     animation-delay: -0.32s;
                 }
-                
+
                 .ai-thinking-dot span:nth-child(2) {
                     animation-delay: -0.16s;
                 }
-                
+
                 @keyframes fluentBounce {
                     0%, 80%, 100% {
                         transform: scale(0);
@@ -2143,17 +2352,15 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                         transform: scale(1);
                     }
                 }
-                
+
                 .ai-result-label {
                     font-size: 12px;
-                    color: #605E5C;
-                    margin-bottom: 8px;
+                    color: #64748B;
+                    margin-bottom: -4px;
                     font-weight: 600;
                     display: flex;
                     align-items: center;
                     gap: 6px;
-                    text-transform: uppercase;
-                    letter-spacing: 0.02em;
                 }
                 @media (max-width: 860px) {
                     #ai-helper-panel { right: 12px; max-width: calc(100vw - 24px); }
@@ -2209,8 +2416,9 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             const keyWarning = document.getElementById('ai-key-warning');
 
             // Check API Key status
-            const isApiKeyConfigured = CONFIG.AI_API_SETTINGS.API_KEY && 
-                                       CONFIG.AI_API_SETTINGS.API_KEY !== '请在此处填入您自己的 DeepSeek API Key';
+            const resolvedCfg = resolveAiConfig();
+            const isApiKeyConfigured = resolvedCfg.apiKey &&
+                                       !resolvedCfg.apiKey.includes('请在此处');
             
             if (keyWarning && submitBtn) {
                 if (!isApiKeyConfigured) {
@@ -2229,11 +2437,12 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                 submitBtn.onclick = async () => {
                     const question = textarea.value.trim();
                     if (!question) { 
-                        resultDiv.innerHTML = '<span class="sclpa-ai-error">❌ 错误：问题不能为空！</span>';
+                        resultDiv.innerHTML = '<span class="sclpa-ai-error">❌ 错误：问题不能为空！</span>'; 
                         return; 
                     }
-                    if (!CONFIG.AI_API_SETTINGS.API_KEY || CONFIG.AI_API_SETTINGS.API_KEY.includes('请在此处')) {
-                        resultDiv.innerHTML = '<span class="sclpa-ai-error">❌ 错误：请先在控制面板中设置您的 DeepSeek API Key！</span>';
+                    const liveCfg = resolveAiConfig();
+                    if (!liveCfg.apiKey || liveCfg.apiKey.includes('请在此处')) {
+                        resultDiv.innerHTML = '<span class="sclpa-ai-error">❌ 错误：请先在控制面板中设置您的 API Key！</span>';
                         return;
                     }
 
@@ -2299,104 +2508,472 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
     // --- AI 调用 (AI Invocation) ---
     // ===================================================================================
 
-    // 输入防抖检测与模型选择；旧请求结果不覆盖当前配置。
-    function mountDeepseekSettings() {
-        const input=document.getElementById('api-key-input'), status=document.getElementById('api-key-status'), save=document.getElementById('api-key-save-btn'), select=document.getElementById('ai-model-select');
-        if(!input||!status||!save||!select)return;
-        let generation=0, debounce=null, watchdog=null, request=null, models=[], detectedKey='';
-        const savedKey=()=>GM_getValue('sclpa_deepseek_api_key','');
-        const setStatus=(message,ok=false)=>{status.className='api-key-status '+(ok?'configured':'not-configured');status.textContent=message;};
-        function renderModels(ids,selected){select.replaceChildren();ids.forEach(id=>{const option=document.createElement('option');option.value=id;option.textContent=id+(id==='deepseek-flash'?'（默认）':'');select.append(option);});select.value=selected;select.disabled=!ids.length;}
-        function invalidate(){generation++;if(debounce!==null){scriptClearTimeout(debounce);debounce=null;}if(watchdog!==null){scriptClearTimeout(watchdog);watchdog=null;}const old=request;request=null;try{old?.abort?.();}catch(_){}return generation;}
-        function applyModel(){if(candidateKey()===savedKey()&&models.includes(select.value)){aiModel=select.value;GM_setValue('sclpa_deepseek_model',aiModel);}}
-        function check(key,epoch){
-            let settled=false;
-            const current=()=>!settled&&epoch===generation&&input.isConnected&&candidateKey()===key;
-            function finish(message,ok=false){if(!current())return false;settled=true;if(watchdog!==null){scriptClearTimeout(watchdog);watchdog=null;}request=null;setStatus(message,ok);return true;}
-            setStatus('正在检测 API Key 并获取可用模型…');
-            watchdog=scriptSetTimeout(()=>{const old=request;if(finish('检测超时，请检查网络后点击“保存并检测”重试。')){try{old?.abort?.();}catch(_){}}},15500);
-            try{
-                const handle=GM_xmlhttpRequest({method:'GET',url:'https://api.deepseek.com/models',headers:{Authorization:`Bearer ${key}`},timeout:15000,
-                    onload:response=>{
-                        if(!current())return;
-                        if(response.status!==200){const messages={401:'API Key 无效或已失效，请核对后重新输入。',402:'账户余额不足，请充值后重试。',403:'访问被拒绝，请检查 API Key 权限。',429:'请求过于频繁，请稍后重试。'};finish(messages[response.status]||`模型检测失败（HTTP ${Number(response.status)||0}），请稍后重试。`);return;}
-                        let ids;
-                        try{const body=JSON.parse(response.responseText);if(!Array.isArray(body.data)||body.data.length>200)throw Error();ids=[...new Set(body.data.filter(m=>m&&typeof m.id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(m.id)&&(!Array.isArray(m.output_modalities)||m.output_modalities.includes('text'))).map(m=>m.id))];}catch(_){finish('模型列表格式异常，暂时无法确认可用模型。');return;}
-                        if(!ids.length){finish('鉴权通过，但没有返回可用于答题的文本模型。');return;}
-                        const previous=key===savedKey()?aiModel:'deepseek-flash';
-                        const chosen=ids.includes(previous)?previous:ids.includes('deepseek-flash')?'deepseek-flash':ids[0];
-                        ids.sort((a,b)=>a==='deepseek-flash'?-1:b==='deepseek-flash'?1:0);
-                        models=ids;detectedKey=key;renderModels(ids,chosen);applyModel();
-                        const fallback=!ids.includes('deepseek-flash')?'；未提供 deepseek-flash，已选可用模型':'';
-                        finish(`API Key 鉴权通过，已获取 ${ids.length} 个可用模型${fallback}。${key===savedKey()?'':' Key 尚未保存。'} 模型列表不代表余额充足。`,true);
+    function mapAiHttpError(code, bodyText) {
+        const hints = {
+            401: 'API Key 无效或已过期 (401)',
+            402: '账户余额不足 (402)',
+            403: '访问被拒绝，请检查 API Key 权限 (403)',
+            413: '请求内容过长 (413)',
+            429: '请求过于频繁或触发限流 (429)',
+            503: 'AI 服务暂不可用 (HTTP 503)'
+        };
+        const hint = hints[code] || `AI 请求失败 (HTTP ${Number(code) || 0})`;
+        let msg = '';
+        try {
+            const j = JSON.parse(bodyText || '{}');
+            msg = j?.error?.message || j?.message || '';
+        } catch (_) {}
+        return msg ? `${hint}: ${msg}` : hint;
+    }
+
+    function isExamRetryCorrectionPrompt(question, systemPromptOverride) {
+        if (systemPromptOverride === EXAM_CORRECTION_SYSTEM_PROMPT || systemPromptOverride === EXAM_NO_REVIEW_CORRECTION_SYSTEM_PROMPT) {
+            return true;
+        }
+        const text = String(question || '');
+        return ['错题', '纠正', '修正', '上一轮', '错误答案', '重新作答', '复核', '已排除', '重试历史', '已确认错答']
+            .some(kw => text.includes(kw));
+    }
+
+    function cleanHtmlSnippet(raw) {
+        return String(raw || '')
+            .replace(/<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;/gi, "'")
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function extractSearchQuery(question) {
+        const lines = String(question || '').split('\n').map(l => l.trim()).filter(Boolean);
+        const first = lines.find(l => l.length > 6 && !/^(?:以下|请按|请保留|选项[:：]?$)/.test(l)) || lines[0] || '';
+        return first
+            .replace(/^(?:第\s*)?\d+\s*[、.．:：)）题]\s*/, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 80);
+    }
+
+    function searchLocalWeb(query) {
+        const cleaned = String(query || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (!cleaned) return Promise.resolve([]);
+        return new Promise(resolve => {
+            try {
+                GM_xmlhttpRequest({
+                    method: 'GET',
+                    url: `https://m.so.com/s?q=${encodeURIComponent(cleaned)}`,
+                    timeout: 8000,
+                    onload: resp => {
+                        if (resp.status !== 200 || !resp.responseText) { resolve([]); return; }
+                        const html = resp.responseText;
+                        const regex = /<h3[^>]*class="[^"]*res-title[^"]*"[^>]*>([\s\S]*?)<\/h3>([\s\S]{0,900})/gi;
+                        const out = [];
+                        let m;
+                        while ((m = regex.exec(html)) !== null && out.length < 3) {
+                            const title = cleanHtmlSnippet(m[1]);
+                            const snippet = cleanHtmlSnippet(m[2]).slice(0, 160);
+                            if (title || snippet) out.push(`- ${title}：${snippet}`);
+                        }
+                        resolve(out);
                     },
-                    onerror:()=>finish('网络连接失败，请检查网络后重试。'),
-                    ontimeout:()=>finish('检测超时，请检查网络后重试。'),
-                    onabort:()=>finish('检测已取消，可点击“保存并检测”重试。')
+                    onerror: () => resolve([]),
+                    ontimeout: () => resolve([])
                 });
-                if(current())request=handle;
-            }catch(_){finish('无法发起模型检测，请检查脚本管理器的网络访问权限。');}
+            } catch (_) {
+                resolve([]);
+            }
+        });
+    }
+
+    function searchDeepSeekOfficial(baseUrl, apiKey, query) {
+        const cleaned = String(query || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (!cleaned || !apiKey) return searchLocalWeb(cleaned);
+        return new Promise(resolve => {
+            try {
+                GM_xmlhttpRequest({
+                    method: 'POST',
+                    url: `${normalizeAiBaseUrl(baseUrl)}/tools/search`,
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+                    data: JSON.stringify({ query: cleaned, count: 4, need_content: false }),
+                    timeout: 8000,
+                    onload: async resp => {
+                        if (resp.status === 200 && resp.responseText) {
+                            try {
+                                const arr = JSON.parse(resp.responseText)?.results;
+                                if (Array.isArray(arr) && arr.length) {
+                                    const out = arr.map(o => {
+                                        const title = String(o?.title || '').trim();
+                                        const snippet = String(o?.summary || o?.snippet || '').trim().slice(0, 200);
+                                        return (title || snippet) ? `- ${title}：${snippet}` : '';
+                                    }).filter(Boolean);
+                                    if (out.length) { resolve(out); return; }
+                                }
+                            } catch (_) {}
+                        }
+                        resolve(await searchLocalWeb(cleaned));
+                    },
+                    onerror: async () => resolve(await searchLocalWeb(cleaned)),
+                    ontimeout: async () => resolve(await searchLocalWeb(cleaned))
+                });
+            } catch (_) {
+                searchLocalWeb(cleaned).then(resolve);
+            }
+        });
+    }
+
+    async function fetchRetrySearchRefs(cfg, question, systemPromptOverride) {
+        const mode = String(GM_getValue('sclpa_ai_retry_search', 'local_free') || 'local_free');
+        if (mode === 'off' || !isExamRetryCorrectionPrompt(question, systemPromptOverride)) return [];
+        const query = extractSearchQuery(question);
+        if (!query) return [];
+        if (mode === 'deepseek_official' && cfg.apiKey && !cfg.apiKey.includes('请在此处')) {
+            return searchDeepSeekOfficial(cfg.baseUrl, cfg.apiKey, query);
         }
-        function schedule(immediate=false){
-            const epoch=invalidate(),key=candidateKey();models=[];detectedKey='';renderModels([], '');
-            if(!immediate&&!input.value.trim()){setStatus(savedKey()?'API Key 已配置；输入新 Key 可替换，或点击“保存并检测”。':'请输入 API Key；输入后将自动检测。');return;}
-            if(!key){setStatus('请输入 API Key；输入后将自动检测。');return;}
-            if(key.length>512||/[\r\n]/.test(key)){setStatus('API Key 格式无效，请检查输入。');return;}
-            setStatus('待检测；输入的 Key 仅发送至 DeepSeek 官方接口。');
-            if(immediate)check(key,epoch);else debounce=scriptSetTimeout(()=>{debounce=null;check(key,epoch);},800);
+        return searchLocalWeb(query);
+    }
+
+    // 输入防抖检测与多服务商/模型选择；旧请求结果不覆盖当前配置。
+    function mountDeepseekSettings() {
+        const providerSelect = document.getElementById('ai-provider-select');
+        const baseUrlInput = document.getElementById('ai-base-url-input');
+        const input = document.getElementById('api-key-input');
+        const status = document.getElementById('api-key-status');
+        const save = document.getElementById('api-key-save-btn');
+        const select = document.getElementById('ai-model-select');
+        const customModelInput = document.getElementById('ai-model-custom-input');
+        const retrySearchSelect = document.getElementById('ai-retry-search-select');
+        if (!input || !status || !save || !select) return;
+
+        let generation = 0, debounce = null, watchdog = null, request = null, models = [], detectedKey = '';
+        const savedKey = () => String(GM_getValue('sclpa_deepseek_api_key', '') || '').trim();
+        const setStatus = (message, ok = false) => {
+            status.className = 'api-key-status ' + (ok ? 'configured' : 'not-configured');
+            status.textContent = message;
+        };
+
+        function currentProviderMeta() {
+            return getAiProviderMeta(providerSelect ? providerSelect.value : GM_getValue('sclpa_ai_provider', 'deepseek'));
         }
-        function candidateKey(){return input.value.trim() || savedKey();}
-        input.value='';input.placeholder=savedKey()?'API Key 已配置；输入新 Key 可替换':'请输入您的 API Key';renderModels([aiModel],aiModel);select.disabled=true;
-        setStatus(savedKey()?'API Key 已配置；编辑后自动检测，也可点击“保存并检测”。':'请输入 API Key；输入后将自动检测。');
-        input.oninput=()=>schedule();
-        select.onchange=()=>{if(detectedKey!==candidateKey()||!models.includes(select.value))return;applyModel();setStatus(candidateKey()===savedKey()?`已选择 ${select.value}，立即用于后续答题。`:`已选择 ${select.value}，请点击“保存并检测”应用。`,true);};
-        save.onclick=()=>{
-            const key=candidateKey();if(!key||key.length>512||/[\r\n]/.test(key)){setStatus('请输入有效的 API Key。');return;}
-            const changed=key!==savedKey();
-            GM_setValue('sclpa_deepseek_api_key',key);CONFIG.AI_API_SETTINGS.API_KEY=key;aiApiKey=key;
-            input.value='';input.placeholder='API Key 已配置；输入新 Key 可替换';
-            if(changed){aiModel='deepseek-flash';GM_setValue('sclpa_deepseek_model',aiModel);}
-            const submit=document.getElementById('ai-helper-submit-btn');if(submit)submit.disabled=false;
-            const warning=document.getElementById('ai-key-warning');if(warning)warning.hidden=true;
-            if(detectedKey===key&&models.length)applyModel();
+
+        function currentBaseUrl() {
+            const raw = baseUrlInput ? baseUrlInput.value.trim() : '';
+            return normalizeAiBaseUrl(raw || currentProviderMeta().baseUrl);
+        }
+
+        function renderModels(ids, selected) {
+            select.replaceChildren();
+            const defaultModel = currentProviderMeta().defaultModel;
+            ids.forEach(id => {
+                const option = document.createElement('option');
+                option.value = id;
+                option.textContent = id + (id === defaultModel ? '（默认）' : '');
+                select.append(option);
+            });
+            select.value = selected;
+            select.disabled = !ids.length;
+            if (customModelInput && selected) customModelInput.value = selected;
+        }
+
+        function invalidate() {
+            generation++;
+            if (debounce !== null) { scriptClearTimeout(debounce); debounce = null; }
+            if (watchdog !== null) { scriptClearTimeout(watchdog); watchdog = null; }
+            const old = request; request = null;
+            try { old?.abort?.(); } catch (_) {}
+            return generation;
+        }
+
+        function applyModel(explicitModel) {
+            const chosen = String(explicitModel || (customModelInput?.value.trim()) || select.value || '').trim();
+            if (!chosen || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(chosen)) return;
+            aiModel = chosen;
+            GM_setValue('sclpa_deepseek_model', aiModel);
+        }
+
+        function check(key, epoch) {
+            const meta = currentProviderMeta();
+            const baseUrl = currentBaseUrl();
+            if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
+                setStatus('请先填写有效的接口地址 (Base URL)。');
+                return;
+            }
+            if (meta.format === 'anthropic') {
+                const chosen = ANTHROPIC_DEFAULT_MODELS.includes(aiModel) ? aiModel : ANTHROPIC_DEFAULT_MODELS[0];
+                models = [...ANTHROPIC_DEFAULT_MODELS];
+                detectedKey = key;
+                renderModels(models, chosen);
+                applyModel(chosen);
+                setStatus(`Anthropic 配置已就绪，内置 ${models.length} 个常用模型；也可手动输入自定义模型 ID。`, true);
+                return;
+            }
+            let settled = false;
+            const current = () => !settled && epoch === generation && input.isConnected && candidateKey() === key;
+            function finish(message, ok = false) {
+                if (!current()) return false;
+                settled = true;
+                if (watchdog !== null) { scriptClearTimeout(watchdog); watchdog = null; }
+                request = null;
+                setStatus(message, ok);
+                return true;
+            }
+            setStatus(`正在检测 ${meta.label} API Key 并获取可用模型…`);
+            watchdog = scriptSetTimeout(() => {
+                const old = request;
+                if (finish('检测超时，请检查网络或手动输入模型 ID 后保存。')) { try { old?.abort?.(); } catch (_) {} }
+            }, 15500);
+            try {
+                const handle = GM_xmlhttpRequest({
+                    method: 'GET',
+                    url: `${baseUrl}/models`,
+                    headers: { Authorization: `Bearer ${key}` },
+                    timeout: 15000,
+                    onload: response => {
+                        if (!current()) return;
+                        if (response.status !== 200) {
+                            finish(mapAiHttpError(response.status, response.responseText));
+                            return;
+                        }
+                        let ids;
+                        try {
+                            const body = JSON.parse(response.responseText);
+                            if (!Array.isArray(body.data)) throw Error();
+                            ids = [...new Set(body.data.filter(m => m && typeof m.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(m.id) && (!Array.isArray(m.output_modalities) || m.output_modalities.includes('text'))).map(m => m.id))].slice(0, 200);
+                        } catch (_) {
+                            finish('模型列表格式异常，可直接在下方手动输入模型 ID 使用。');
+                            return;
+                        }
+                        if (!ids.length) {
+                            finish('鉴权通过，但没有返回可用于答题的文本模型，可在下方手动输入模型 ID。');
+                            return;
+                        }
+                        const fallbackDefault = meta.defaultModel || ids[0];
+                        const previous = key === savedKey() ? aiModel : fallbackDefault;
+                        const chosen = ids.includes(previous) ? previous : (ids.includes(fallbackDefault) ? fallbackDefault : ids[0]);
+                        ids.sort((a, b) => a === fallbackDefault ? -1 : b === fallbackDefault ? 1 : 0);
+                        models = ids; detectedKey = key;
+                        renderModels(ids, chosen);
+                        applyModel(chosen);
+                        const fallbackNote = (fallbackDefault === 'deepseek-flash' && !ids.includes('deepseek-flash')) ? '；未提供 deepseek-flash，已选可用模型' : '';
+                        finish(`鉴权通过，已获取 ${ids.length} 个可用模型${fallbackNote}。${key === savedKey() ? '' : ' Key 尚未保存。'}`, true);
+                    },
+                    onerror: () => finish('网络连接失败，请检查接口地址或网络后重试。'),
+                    ontimeout: () => finish('检测超时，请检查网络后重试。'),
+                    onabort: () => finish('检测已取消，可点击“保存并检测”重试。')
+                });
+                if (current()) request = handle;
+            } catch (_) {
+                finish('无法发起模型检测，请检查脚本管理器的网络访问权限。');
+            }
+        }
+
+        function schedule(immediate = false) {
+            const epoch = invalidate(), key = candidateKey();
+            models = []; detectedKey = ''; renderModels([], '');
+            if (!immediate && !input.value.trim()) {
+                setStatus(savedKey() && !savedKey().includes('请在此处') ? 'API Key 已配置；输入新 Key 可替换，或点击“保存并检测”。' : '请输入 API Key；输入后将自动检测。');
+                return;
+            }
+            if (!key || key.includes('请在此处')) { setStatus('请输入 API Key；输入后将自动检测。'); return; }
+            if (key.length > 512 || /[\r\n]/.test(key)) { setStatus('API Key 格式无效，请检查输入。'); return; }
+            setStatus(`待检测；Key 将发送至 ${currentBaseUrl() || '目标接口'}。`);
+            if (immediate) check(key, epoch);
+            else debounce = scriptSetTimeout(() => { debounce = null; check(key, epoch); }, 800);
+        }
+
+        function candidateKey() { return input.value.trim() || savedKey(); }
+
+        const initCfg = resolveAiConfig();
+        if (providerSelect) providerSelect.value = initCfg.provider;
+        if (baseUrlInput) baseUrlInput.value = initCfg.baseUrl;
+        if (customModelInput) customModelInput.value = initCfg.model;
+        if (retrySearchSelect) {
+            retrySearchSelect.value = String(GM_getValue('sclpa_ai_retry_search', 'local_free') || 'local_free');
+            retrySearchSelect.addEventListener('change', () => {
+                GM_setValue('sclpa_ai_retry_search', retrySearchSelect.value || 'local_free');
+            });
+        }
+
+        input.value = '';
+        input.placeholder = (savedKey() && !savedKey().includes('请在此处')) ? 'API Key 已配置；输入新 Key 可替换' : '请输入您的 API Key';
+        renderModels([initCfg.model], initCfg.model);
+        select.disabled = true;
+        setStatus((savedKey() && !savedKey().includes('请在此处')) ? 'API Key 已配置；编辑后自动检测，也可点击“保存并检测”。' : '请输入 API Key；输入后将自动检测。');
+
+        if (providerSelect) {
+            providerSelect.addEventListener('change', () => {
+                const meta = currentProviderMeta();
+                GM_setValue('sclpa_ai_provider', meta.id);
+                GM_setValue('sclpa_ai_format', meta.format);
+                if (baseUrlInput && meta.baseUrl) {
+                    baseUrlInput.value = meta.baseUrl;
+                    GM_setValue('sclpa_ai_base_url', meta.baseUrl);
+                }
+                if (meta.defaultModel) {
+                    aiModel = meta.defaultModel;
+                    GM_setValue('sclpa_deepseek_model', aiModel);
+                    renderModels([aiModel], aiModel);
+                }
+                if (candidateKey() && !candidateKey().includes('请在此处')) schedule(true);
+            });
+        }
+
+        if (baseUrlInput) {
+            baseUrlInput.addEventListener('change', () => {
+                const norm = normalizeAiBaseUrl(baseUrlInput.value);
+                baseUrlInput.value = norm;
+                GM_setValue('sclpa_ai_base_url', norm);
+            });
+        }
+
+        input.oninput = () => schedule();
+        select.onchange = () => {
+            if (!models.includes(select.value)) return;
+            if (customModelInput) customModelInput.value = select.value;
+            applyModel(select.value);
+            setStatus(`已选择 ${select.value}，立即用于后续答题。`, true);
+        };
+        if (customModelInput) {
+            customModelInput.addEventListener('change', () => {
+                const val = customModelInput.value.trim();
+                if (val) {
+                    applyModel(val);
+                    setStatus(`已设置模型：${val}`, true);
+                }
+            });
+        }
+
+        save.onclick = () => {
+            const key = candidateKey();
+            if (!key || key.includes('请在此处') || key.length > 512 || /[\r\n]/.test(key)) {
+                setStatus('请输入有效的 API Key。');
+                return;
+            }
+            const meta = currentProviderMeta();
+            const baseUrl = currentBaseUrl();
+            if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
+                setStatus('请填写有效的接口地址 (Base URL)。');
+                return;
+            }
+            GM_setValue('sclpa_ai_provider', meta.id);
+            GM_setValue('sclpa_ai_format', meta.format);
+            GM_setValue('sclpa_ai_base_url', baseUrl);
+            GM_setValue('sclpa_deepseek_api_key', key);
+            CONFIG.AI_API_SETTINGS.API_KEY = key;
+            aiApiKey = key;
+            if (customModelInput?.value.trim()) {
+                applyModel(customModelInput.value.trim());
+            }
+            input.value = '';
+            input.placeholder = 'API Key 已配置；输入新 Key 可替换';
+            const submit = document.getElementById('ai-helper-submit-btn'); if (submit) submit.disabled = false;
+            const warning = document.getElementById('ai-key-warning'); if (warning) warning.hidden = true;
             schedule(true);
         };
-        window.addEventListener('pagehide',()=>{invalidate();models=[];detectedKey='';});
+        nativeWinAddEventListener('pagehide', () => { invalidate(); models = []; detectedKey = ''; });
     }
 
     /**
-     * Send request to DeepSeek AI and get answer
+     * Send request to configured AI provider and get answer
      * @param {string} question - User's question
      * @returns {Promise<string>}
      */
-    function askAiForAnswer(question, systemPromptOverride) {
+    async function askAiForAnswer(question, systemPromptOverride) {
+        const cfg = resolveAiConfig();
+        if (!cfg.apiKey || cfg.apiKey.includes('请在此处')) {
+            throw 'API Key 未设置或不正确，请在控制面板中设置！';
+        }
+        if (!cfg.baseUrl || !/^https?:\/\//i.test(cfg.baseUrl)) {
+            throw 'AI 接口地址无效，请在控制面板中检查！';
+        }
+
+        const systemPrompt = systemPromptOverride || '你是一个乐于助人的问题回答助手。聚焦于执业药师相关的内容，请根据用户提出的问题，提供准确、清晰的解答。注意回答时仅仅包括答案，不允许其他额外任何解释，输出为一行一道题目的答案，答案只能是题目序号:字母选项，不能包含文字内容。单选输出示例：1.A。多选输出示例：1.ABC。';
+        let userContent = String(question || '');
+        const refs = await fetchRetrySearchRefs(cfg, userContent, systemPromptOverride);
+        if (refs.length) {
+            userContent += `\n\n【错题重试联网检索参考】\n${refs.join('\n')}`;
+        }
+
         return new Promise((resolve, reject) => {
-            if (!CONFIG.AI_API_SETTINGS.API_KEY || CONFIG.AI_API_SETTINGS.API_KEY === '请在此处填入您自己的 DeepSeek API Key') {
-                reject('API Key 未设置或不正确，请在控制面板中设置！');
+            if (cfg.format === 'anthropic') {
+                const anthropicBase = cfg.baseUrl.replace(/\/v1$/, '');
+                const payload = {
+                    model: cfg.model,
+                    max_tokens: 2048,
+                    system: systemPrompt,
+                    messages: [{ role: 'user', content: userContent }]
+                };
+                GM_xmlhttpRequest({
+                    method: 'POST',
+                    url: `${anthropicBase}/v1/messages`,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-api-key': cfg.apiKey,
+                        'anthropic-version': '2023-06-01'
+                    },
+                    data: JSON.stringify(payload),
+                    timeout: 45000,
+                    onload: response => {
+                        if (response.status < 200 || response.status >= 300) {
+                            reject(mapAiHttpError(response.status, response.responseText));
+                            return;
+                        }
+                        try {
+                            const result = JSON.parse(response.responseText);
+                            const text = Array.isArray(result.content)
+                                ? result.content.filter(c => c && c.type === 'text').map(c => c.text || '').join('')
+                                : '';
+                            if (text.trim()) resolve(text.trim());
+                            else reject('AI 响应内容为空。');
+                        } catch (e) {
+                            reject(`解析 AI 响应失败: ${e.message}`);
+                        }
+                    },
+                    onerror: err => reject(`请求 AI API 网络错误: ${err.statusText || '未知错误'}`),
+                    ontimeout: () => reject('请求 AI API 超时')
+                });
                 return;
             }
-            const systemPrompt = systemPromptOverride || '你是一个乐于助人的问题回答助手。聚焦于执业药师相关的内容，请根据用户提出的问题，提供准确、清晰的解答。注意回答时仅仅包括答案，不允许其他额外任何解释，输出为一行一道题目的答案，答案只能是题目序号:字母选项，不能包含文字内容。单选输出示例：1.A。多选输出示例：1.ABC。';
+
             const payload = {
-                model: aiModel,
-                messages: [{
-                    "role": "system",
-                    "content": systemPrompt
-                }, {
-                    "role": "user",
-                    "content": question
-                }],
-                temperature: 0.2,
-                thinking: {"type": "disabled"}
+                model: cfg.model,
+                messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userContent }
+                ],
+                temperature: 0.2
             };
+            if (cfg.baseUrl.includes('api.deepseek.com')) {
+                payload.thinking = { type: 'disabled' };
+            }
             GM_xmlhttpRequest({
                 method: 'POST',
-                url: CONFIG.AI_API_SETTINGS.DEEPSEEK_API_URL,
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${CONFIG.AI_API_SETTINGS.API_KEY}` },
+                url: `${cfg.baseUrl}/chat/completions`,
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` },
                 data: JSON.stringify(payload),
-                timeout: 20000,
-                onload: (response) => { try { const result = JSON.parse(response.responseText); if (result.choices && result.choices.length > 0) { resolve(result.choices[0].message.content.trim()); } else { reject('AI响应格式不正确。'); } } catch (e) { reject(`解析AI响应失败: ${e.message}`); } },
-                onerror: (err) => reject(`请求AI API网络错误: ${err.statusText || '未知错误'}`),
-                ontimeout: () => reject('请求AI API超时')
+                timeout: 45000,
+                onload: response => {
+                    if (response.status < 200 || response.status >= 300) {
+                        reject(mapAiHttpError(response.status, response.responseText));
+                        return;
+                    }
+                    try {
+                        const result = JSON.parse(response.responseText);
+                        if (result.choices && result.choices.length > 0) {
+                            resolve(String(result.choices[0].message?.content || '').trim());
+                        } else {
+                            reject('AI 响应格式不正确。');
+                        }
+                    } catch (e) {
+                        reject(`解析 AI 响应失败: ${e.message}`);
+                    }
+                },
+                onerror: err => reject(`请求 AI API 网络错误: ${err.statusText || '未知错误'}`),
+                ontimeout: () => reject('请求 AI API 超时')
             });
         });
     }
@@ -2883,6 +3460,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
                 debugLog('[Script] Using remembered answers to answer current page directly (auto retry round).');
                 currentQuestionBatchText = fullQuestionBatchContent;
                 if (!parseAndSelectAllAnswers('')) return;
+                examInvalidAnswerAttempts = 0;
                 const answerRoute = window.location.hash;
                 scriptSetTimeout(() => {
                     if (isCurrentAnswerBatch(answerRoute, fullQuestionBatchContent)) {
@@ -2894,58 +3472,68 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         }
 
         const aiHelperTextarea = document.getElementById('ai-helper-textarea');
-        const aiHelperSubmitBtn = document.getElementById('ai-helper-submit-btn');
         const aiHelperResultDiv = document.getElementById('ai-helper-result');
-
-        if (!aiHelperTextarea || !aiHelperSubmitBtn || !aiHelperResultDiv) {
-            debugLog('[Script] AI helper elements missing. Cannot trigger AI.');
-            return;
-        }
 
         currentQuestionBatchText = fullQuestionBatchContent; // Update current batch text
         const unansweredItems = Array.from(examinationItems).filter(item => !getPreferredAnswerForItem(item));
-        aiHelperTextarea.value = unansweredItems.map(item => item.innerText.trim()).join('\n\n') + '\n请保留以上原题号输出答案。' + buildRetryHistoryContext(unansweredItems); // Set textarea value with all questions
-        aiHelperResultDiv.innerText = '正在向AI发送请求...';
-        debugLog('[Script] New batch of exam questions copied to AI helper textarea, triggering AI query...');
+        if (getAnswerChannelMode() === 'bank_only' && unansweredItems.length > 0) {
+            const msg = `仅题库模式：本页有 ${unansweredItems.length} 题未命中本地题库，已暂停自动交卷`;
+            if (aiHelperResultDiv) aiHelperResultDiv.textContent = msg;
+            showAutomationNotice(msg);
+            return;
+        }
+        const promptText = unansweredItems.map(item => item.innerText.trim()).join('\n\n') + '\n请保留以上原题号输出答案。' + buildRetryHistoryContext(unansweredItems);
+        if (aiHelperTextarea) aiHelperTextarea.value = promptText;
+        if (aiHelperResultDiv) aiHelperResultDiv.textContent = '正在向AI发送请求...';
+        debugLog('[Script] Direct AI query triggered for exam batch...');
 
         isAiAnswerPending = true;
 
         const answerRoute = window.location.hash;
         const answerGeneration = ++aiBatchGeneration;
-        const answerDeadline = performance.now() + 150000;
-        const checkInterval = 500;
-        clickElement(aiHelperSubmitBtn);
 
-        const checkAiResult = scriptSetInterval(() => {
+        askAiForAnswer(promptText).then(answerText => {
             if (!isServiceActive || answerGeneration !== aiBatchGeneration || !isCurrentAnswerBatch(answerRoute, fullQuestionBatchContent)) {
-                scriptClearInterval(checkAiResult);
                 if (answerGeneration === aiBatchGeneration) isAiAnswerPending = false;
                 return;
             }
-            if (aiHelperResultDiv.innerText.trim() && aiHelperResultDiv.innerText.trim() !== '正在向AI发送请求...' && aiHelperResultDiv.innerText.trim() !== '请先提问...') {
-                scriptClearInterval(checkAiResult);
-                isAiAnswerPending = false;
-                if (/错误|失败|超时|未配置|请先.*(?:设置|填写|配置)/.test(aiHelperResultDiv.innerText)) {
-                    notifyBackgroundException('ai-failed');
-                    console.warn('[Script] AI 没有返回可用答案，保留当前试卷等待处理。');
-                    return;
+            isAiAnswerPending = false;
+            const trimmed = String(answerText || '').trim();
+            if (aiHelperResultDiv) aiHelperResultDiv.textContent = trimmed;
+            if (!trimmed || /错误|失败|超时|未配置|请先.*(?:设置|填写|配置)/.test(trimmed)) {
+                examInvalidAnswerAttempts++;
+                if (examInvalidAnswerAttempts >= 3) {
+                    showAutomationNotice(`AI 连续 3 次答题异常，本轮跳过当前试卷，继续下一场。`);
+                    recordFailedExamAndContinue('AI 连续 3 次请求异常');
+                } else {
+                    currentQuestionBatchText = '';
+                    showAutomationNotice(`AI 答题异常，正在进行第 ${examInvalidAnswerAttempts}/3 次重试...`);
                 }
-                debugLog('[Script] AI response received:', aiHelperResultDiv.innerText.trim());
-                if (!parseAndSelectAllAnswers(aiHelperResultDiv.innerText.trim())) return;
-
-                scriptSetTimeout(() => {
-                    if (isCurrentAnswerBatch(answerRoute, fullQuestionBatchContent)) {
-                        handleNextQuestionOrSubmitExam();
-                    }
-                }, 1000);
-            } else if (performance.now() >= answerDeadline) {
-                scriptClearInterval(checkAiResult);
-                isAiAnswerPending = false;
-                debugLog('[Script] Timeout waiting for AI response for question batch.');
-                aiHelperResultDiv.innerText = 'AI请求超时，请手动重试。';
-                notifyBackgroundException('ai-timeout');
+                return;
             }
-        }, checkInterval);
+            debugLog('[Script] AI response received:', trimmed);
+            if (!parseAndSelectAllAnswers(trimmed)) return;
+            examInvalidAnswerAttempts = 0;
+
+            scriptSetTimeout(() => {
+                if (isCurrentAnswerBatch(answerRoute, fullQuestionBatchContent)) {
+                    handleNextQuestionOrSubmitExam();
+                }
+            }, 1000);
+        }).catch(err => {
+            if (answerGeneration === aiBatchGeneration) isAiAnswerPending = false;
+            if (!isServiceActive || answerGeneration !== aiBatchGeneration) return;
+            const errStr = String(err || 'AI 请求失败');
+            if (aiHelperResultDiv) aiHelperResultDiv.textContent = errStr;
+            examInvalidAnswerAttempts++;
+            if (examInvalidAnswerAttempts >= 3) {
+                showAutomationNotice(`AI 连续 3 次请求失败（${errStr}），本轮跳过当前试卷，继续下一场。`);
+                recordFailedExamAndContinue('AI 连续 3 次请求失败');
+            } else {
+                currentQuestionBatchText = '';
+                showAutomationNotice(`AI 请求失败（${errStr}），正在第 ${examInvalidAnswerAttempts}/3 次重试...`);
+            }
+        });
     }
 
 
@@ -2960,12 +3548,16 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
      * 为单个题目按答案字母（如 "ABC"）点击对应选项。
      * 同时记录本轮作答的答案组合，用于没有纠错复核页时回传 AI 修正。
      */
+    function optionMatchesLetter(optionText, letter) {
+        return new RegExp('^' + letter + '\\s*[.．、:：)）\\s]').test(String(optionText || '').trim());
+    }
+
     function selectAnswersForItem(item, answerLetters) {
         for (const letter of String(answerLetters || '')) {
             const optionText = `${letter}.`;
             // Find options specific to this question item
             const optionElement = Array.from(item.querySelectorAll('.examination-check-item')).find(el =>
-                el.innerText.trim().startsWith(optionText)
+                optionMatchesLetter(el.innerText, letter)
             );
 
             if (optionElement) {
@@ -2980,10 +3572,12 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         if (!answerText) return;
         const title = getNormalizedQuestionTitle(item) || item.querySelector('.examination-body-title')?.innerText.trim() || '';
         if (!title) return;
+        const headerText = item.querySelector('.examination-body-title')?.innerText || '';
+        const type = /多选/.test(headerText) ? 'multiple' : /单选/.test(headerText) ? 'single' : 'unknown';
         const options = Array.from(item.querySelectorAll('.examination-check-item'))
             .map(option => option.innerText.trim())
             .filter(Boolean);
-        lastAttemptData.set(title, { answer: answerText, options, title });
+        lastAttemptData.set(title, { answer: answerText, options, title, type });
         questionBank.attempt(item);
     }
 
@@ -2995,6 +3589,15 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
     function parseAndSelectAllAnswers(aiResponse) {
         const answers = parseAnswersToMap(aiResponse);
         const items = Array.from(document.querySelectorAll('.examination-body-item'));
+        if (items.length === 1 && answers.size === 0 && aiResponse) {
+            const title0 = items[0].querySelector('.examination-body-title')?.innerText.trim() || '';
+            const num0 = title0.match(/^(\d+)\s*[、.．:：)）]/)?.[1];
+            const cleaned = String(aiResponse).replace(/[*`]/g, '').trim();
+            const m = cleaned.match(/^(?:答案[:：\s]*)?([A-Za-z](?:[\s,，、]*[A-Za-z])*)/);
+            if (num0 && m) {
+                answers.set(Number(num0), m[1].replace(/[^A-Za-z]/g, '').toUpperCase());
+            }
+        }
         const selections = [];
         for (const item of items) {
             const title = item.querySelector('.examination-body-title')?.innerText.trim() || '';
@@ -3002,9 +3605,23 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
             const answer = canonicalAnswer(getPreferredAnswerForItem(item) || answers.get(Number(number)) || '');
             const options = Array.from(item.querySelectorAll('.examination-check-item')).map(option => option.innerText.trim());
             const question = { title: getNormalizedQuestionTitle(item), options };
-            if (!number || !answer || [...answer].some(letter => !options.some(text => text.startsWith(letter + '.'))) || isConfirmedWrongAnswer(question, answer)) {
-                showAutomationNotice('AI 答案缺失、选项无效或重复已确认错答，已停止自动交卷，请核对后重试。');
-                notifyBackgroundException('ai-failed');
+            if (!number || !answer || [...answer].some(letter => !options.some(text => optionMatchesLetter(text, letter))) || isConfirmedWrongAnswer(question, answer)) {
+                const reason = !number
+                    ? '未识别到题号'
+                    : !answer
+                        ? '答案为空'
+                        : isConfirmedWrongAnswer(question, answer)
+                            ? `重复已确认错答「${answer}」`
+                            : `选项「${answer}」不在可选范围`;
+                const snippet = String(aiResponse || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+                examInvalidAnswerAttempts++;
+                if (examInvalidAnswerAttempts >= 3) {
+                    showAutomationNotice(`连续 3 次${reason}，本轮跳过当前试卷，继续下一场。`);
+                    recordFailedExamAndContinue(`连续3次${reason}`);
+                } else {
+                    currentQuestionBatchText = '';
+                    showAutomationNotice(`AI 答题受阻（${reason}，${examInvalidAnswerAttempts}/3），将自动重试（${snippet || '无'}）`);
+                }
                 return false;
             }
             selections.push([item, answer]);
@@ -3564,8 +4181,9 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
         };
         const ownerDocument = video.ownerDocument;
         const ownerWindow = ownerDocument.defaultView;
-        ownerDocument.addEventListener('visibilitychange', handleVisibilityChange, true);
-        window.addEventListener('blur', restorePlayback, true);
+        const docListen = ownerDocument === document ? nativeDocAddEventListener : ownerDocument.addEventListener.bind(ownerDocument);
+        docListen('visibilitychange', handleVisibilityChange, true);
+        nativeWinAddEventListener('blur', restorePlayback, true);
         if (ownerWindow && ownerWindow !== window) ownerWindow.addEventListener('blur', restorePlayback, true);
         video.addEventListener('pause', handlePause);
         backgroundPlaybackGuards.set(video, () => {
@@ -3762,7 +4380,7 @@ console.info('[执业药师] Beta 1.4.0-beta.4 已加载');
      * Start the script
      */
     function startScript() {
-        debugLog(`[Script] Sichuan Licensed Pharmacist Continuing Education (v1.4.0-beta.4) started.`);
+        debugLog(`[Script] Sichuan Licensed Pharmacist Continuing Education (v1.4.0-beta.4-local) started.`);
         debugLog(`[Script] Service status: ${isServiceActive ? 'Running' : 'Paused'} | Current speed: ${currentPlaybackRate}x`);
         currentPageHash = window.location.hash;
         currentNavContext = GM_getValue('sclpa_nav_context', ''); // Load initial navigation context

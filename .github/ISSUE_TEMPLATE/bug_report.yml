@@ -1,0 +1,83 @@
+name: 🐛 问题反馈 (Bug Report)
+description: 反馈脚本异常、面板显示、倍速、AI 答题或题库相关问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认已隐藏 **密码、API Key、Cookie 及个人身份信息**；如截图包含姓名/身份证号等，请先打码。
+
+  - type: dropdown
+    id: script_type
+    attributes:
+      label: 使用的脚本或应用
+      options:
+        - 主脚本 (www.sclpa.cn / zyys.ihehang.com)
+        - 主脚本 Beta 测试版
+        - 金航联脚本 (sc.mtnet.com.cn)
+        - 易药师 Android App
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 脚本 / App 版本号
+      placeholder: 例如：1.4.0
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 浏览器与脚本管理器（或手机系统）
+      placeholder: 例如：Edge 131 + ScriptCat 0.16 / Chrome + Tampermonkey / Android 14
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 问题所在模块
+      options:
+        - 专业课视频
+        - 公需课视频
+        - 公需课文章
+        - 考试与 AI 答题
+        - 错题重试与联网检索
+        - 本地题库（记录 / 导入 / 导出）
+        - 控制面板与通知提醒
+        - 后台保活与防冻结
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 复现步骤与实际现象
+      description: 请简述你做了什么操作、预期结果是什么、实际发生了什么。
+      placeholder: |
+        1. 进入 ... 页面
+        2. 点击 ...
+        3. 出现 ... 现象
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏诊断信息或控制台报错（可选）
+      description: 可点击助手面板「帮助 → 复制脱敏诊断」后粘贴到此处（不含 Key 与题目正文）。
+      render: json
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已确认同一学习页面只启用了一个脚本副本（未同时开启正式版与 Beta）
+          required: true
+        - label: 已确认提交内容与截图中不包含密码、API Key、Cookie 或个人隐私信息
+          required: true

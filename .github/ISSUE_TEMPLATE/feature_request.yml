@@ -1,0 +1,30 @@
+name: 💡 功能建议 (Feature Request)
+description: 提出新功能想法、交互优化或平台适配建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: target
+    attributes:
+      label: 适用对象
+      options:
+        - 主脚本 (www.sclpa.cn / zyys.ihehang.com)
+        - 金航联脚本 (sc.mtnet.com.cn)
+        - 易药师 Android App
+        - 通用建议
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望新增或优化的功能
+      description: 请描述你想要的功能以及它能解决什么使用痛点。
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: 补充说明或实现思路（可选）
+      description: 如有参考界面、交互方式或技术方案，欢迎一并说明。

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 📖 主脚本使用说明与常见问题 (1.4.0)
+    url: https://github.com/Cooanyh/zhiyeyaoshi/blob/main/README-main.md
+    about: 查看安装步骤、AI 服务商配置、本地题库与常见问题排查
+  - name: 🐱 ScriptCat 主脚本发布页 (#3660)
+    url: https://scriptcat.org/zh-CN/script-show-page/3660
+    about: 安装或更新 ScriptCat 主脚本
+  - name: 📱 易药师 Android App 官方下载页
+    url: https://static.coren.xin/software/yipharm/index.html
+    about: 手机端独立 App，内置离线刷题与后台保活

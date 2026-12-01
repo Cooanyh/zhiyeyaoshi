@@ -22,24 +22,24 @@
 | 脚本 | 适用网站 | 独立说明 | 安装 |
 | --- | --- | --- | --- |
 | 主脚本 | `www.sclpa.cn`、`zyys.ihehang.com` | [主脚本 README](https://github.com/Cooanyh/zhiyeyaoshi/blob/main/README-main.md) | [GitHub](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/main/zhiyeyaoshi.user.js) · [脚本猫](https://scriptcat.org/zh-CN/script-show-page/3660) · [Greasy Fork](https://greasyfork.org/zh-CN/scripts/540285) |
-| 主脚本 Beta 1.4.0-beta.1 | `www.sclpa.cn`、`zyys.ihehang.com` | [测试版说明](https://github.com/Cooanyh/zhiyeyaoshi/blob/beta/1.4.0-beta.1/README-beta.md) | [安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.1/zhiyeyaoshi-beta.user.js) |
+| 主脚本 Beta 1.4.0-beta.5 | `www.sclpa.cn`、`zyys.ihehang.com` | [测试版说明](https://github.com/Cooanyh/zhiyeyaoshi/blob/beta/1.4.0-beta.5/README-beta.md) | [安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.5/zhiyeyaoshi-beta.user.js) |
 | 金航联脚本 | `sc.mtnet.com.cn` | [金航联 README](https://github.com/Cooanyh/zhiyeyaoshi/blob/main/README-jhl.md) | [GitHub](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/main/JHL-zyys.user.js) · [脚本猫](https://scriptcat.org/zh-CN/script-show-page/3827) |
 
 ## 两脚本功能对比
 
-**金航联版目前保留基础课程与 AI 考试辅助，尚未同步主脚本 1.3.7 的全能托管和考试纠错流程。** 两个脚本分别维护版本号，金航联版的 1.5.2 不代表功能比主脚本 1.3.7 更新或更完整。
+**金航联版目前保留基础课程与 AI 考试辅助，尚未同步主脚本 1.4.0 的全能托管、多模型与本地题库流程。** 两个脚本分别维护版本号，金航联版的 1.5.2 不代表功能比主脚本 1.4.0 更新或更完整。
 
-| 功能 | 主脚本 1.3.7 | 金航联版 1.5.2 |
+| 功能 | 主脚本 1.4.0 | 金航联版 1.5.2 |
 | --- | --- | --- |
-| 视频倍速 | 支持 1–16 倍设置，包含 H5 倍速保护 | 倍速不可用；面板中的倍率设置不代表实际生效 |
-| 视频静音与后台播放处理 | 支持静音，尝试恢复后台暂停 | 支持静音，包含旧版后台防暂停处理 |
+| 视频与文章倍速 | 支持 1–16 倍设置（首次默认 6 倍），包含 H5 倍速保护与公需文章计时加速 | 倍速不可用；面板中的倍率设置不代表实际生效 |
+| 视频静音与后台保活 | 支持静音、后台任务锁/屏幕唤醒锁及可选切屏监听拦截 | 支持静音，包含旧版后台防暂停处理 |
 | 课程与考试快捷导航 | 专业课、公需视频、公需文章及两类考试 | 专业课、公需视频及两类考试，无独立文章入口 |
-| 全能托管 | 按五个阶段推进，并保存当前阶段 | 未实现，需分别选择任务入口 |
+| 全能托管 | 按五个阶段推进并保存阶段状态，完成后桌面通知提醒 | 未实现，需分别选择任务入口 |
 | 公需课分类遍历 | 包含分类切换与未完成内容遍历 | 未实现主脚本的分类遍历流程 |
-| AI 答题 | 包含题目提取、答案选择与提交 | 支持题目提取、答案填写与交卷，提供手动确认及可选自动模式 |
-| 考试失败纠错 | 尝试提取错题、请求 AI 修正并重新作答 | 未实现 |
-| 已确认答案记忆 | 重试时优先使用记忆答案 | 未实现 |
-| 重试上限与失败场次汇总 | 可配置重试次数，跳过耗尽场次并汇总提示 | 未实现 |
+| AI 答题与多服务商 | 支持多服务商（DeepSeek/OpenAI/Gemini/硅基流动/火山方舟/Anthropic/自定义）及「题库 + AI / 仅 AI / 仅题库」通道 | 支持题目提取、答案填写与交卷，提供手动确认及可选自动模式 |
+| 考试失败纠错与联网检索 | 支持提取错题、可选错题重试联网检索及历轮错答辅助判断 | 未实现 |
+| 本地题库与错答持久化 | 可选自动记录、JSON/ZIP 导入导出、跨场去重与错答持久化 | 未实现 |
+| 重试上限与失败场次汇总 | 可配置重试次数（0–3 次），连续异常自动跳过并汇总提示 | 未实现 |
 
 金航联版的自动模式会在交卷后返回列表，但没有主脚本的考试结果识别与纠错重试流程。未通过的考试需要自行核对并按平台要求处理，不能把“自动交卷”视为“自动通过”。
 

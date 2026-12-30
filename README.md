@@ -15,14 +15,14 @@
 | 脚本 | 适用网站 | 独立说明 | 安装 |
 | --- | --- | --- | --- |
 | 主脚本 | `www.sclpa.cn`、`zyys.ihehang.com` | [主脚本 README](https://github.com/Cooanyh/zhiyeyaoshi/blob/main/README-main.md) | [GitHub](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/main/zhiyeyaoshi.user.js) · [脚本猫](https://scriptcat.org/zh-CN/script-show-page/3660) · [Greasy Fork](https://greasyfork.org/zh-CN/scripts/540285) |
-| 主脚本 Beta 1.4.0-beta.4 | `www.sclpa.cn`、`zyys.ihehang.com` | [测试版说明](https://github.com/Cooanyh/zhiyeyaoshi/blob/beta/1.4.0-beta.4/README-beta.md) | [安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js) |
+| 主脚本 Beta 1.4.0-beta.5 | `www.sclpa.cn`、`zyys.ihehang.com` | [测试版说明](https://github.com/Cooanyh/zhiyeyaoshi/blob/beta/1.4.0-beta.4/README-beta.md) | [安装测试版](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/beta/1.4.0-beta.4/zhiyeyaoshi-beta.user.js) |
 | 金航联脚本 | `sc.mtnet.com.cn` | [金航联 README](https://github.com/Cooanyh/zhiyeyaoshi/blob/main/README-jhl.md) | [GitHub](https://raw.githubusercontent.com/Cooanyh/zhiyeyaoshi/main/JHL-zyys.user.js) · [脚本猫](https://scriptcat.org/zh-CN/script-show-page/3827) |
 
 ## 两脚本功能对比
 
-**金航联版目前保留基础课程与 AI 考试辅助，尚未同步主脚本 1.3.8 的全能托管和考试纠错流程。** 两个脚本分别维护版本号，金航联版的 1.5.3 不代表功能比主脚本 1.3.8 更新或更完整。
+**金航联版目前保留基础课程与 AI 考试辅助，尚未同步主脚本 1.3.9 的全能托管和考试纠错流程。** 两个脚本分别维护版本号，金航联版的 1.5.3 不代表功能比主脚本 1.3.9 更新或更完整。
 
-| 功能 | 主脚本 1.3.8 | 金航联版 1.5.3 |
+| 功能 | 主脚本 1.3.9 | 金航联版 1.5.3 |
 | --- | --- | --- |
 | 视频倍速 | 支持 1–16 倍设置，包含 H5 倍速保护 | 倍速不可用；面板中的倍率设置不代表实际生效 |
 | 视频静音与后台播放处理 | 支持静音，尝试恢复后台暂停 | 支持静音，包含旧版后台防暂停处理 |
@@ -43,6 +43,13 @@
 ## 问题反馈
 
 通过 [GitHub Issues](https://github.com/Cooanyh/zhiyeyaoshi/issues) 反馈，注明脚本名称、版本、浏览器、脚本管理器及复现步骤。请隐藏密码、API Key、Cookie 和个人信息。
+
+## 赞助支持
+
+本脚本永久免费开源、所有功能无任何限制。如果它帮你节省了时间，或者希望支持持续的平台改版适配与维护，欢迎自愿支持：
+
+- [请作者喝杯咖啡（微信赞赏码 / 支付宝）](https://static.coren.xin/donate/zhiyeyaoshi/index.html)
+- 也可以通过点个 [GitHub Star](https://github.com/Cooanyh/zhiyeyaoshi) 或在 [ScriptCat 发布页 (#3660)](https://scriptcat.org/zh-CN/script-show-page/3660) 写条好评支持项目。
 
 ## 使用边界与许可
 

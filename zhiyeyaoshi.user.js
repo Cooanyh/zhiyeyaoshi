@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         四川省执业药师继续教育
 // @namespace    http://tampermonkey.net/
-// @version      1.3.8
-// @description  【1.3.8 | 隐私与安全改进】四川执业药师继续教育：HTML5 视频倍速、课程导航及 AI 答题纠错辅助；首次默认 6 倍速。
+// @version      1.3.9
+// @description  【1.3.9 | 隐私与安全改进】四川执业药师继续教育：HTML5 视频倍速、课程导航及 AI 答题纠错辅助；首次默认 6 倍速。
 // @author       Coren
 // @match        https://www.sclpa.cn/*
 // @match        https://zyys.ihehang.com/*
@@ -42,6 +42,13 @@ console.log(`[Script Init] Attempting to load Sichuan Licensed Pharmacist Contin
             DEEPSEEK_API_URL: 'https://api.deepseek.com/chat/completions',
         },
     };
+
+    const DONATE_PAGE_URL = 'https://static.coren.xin/donate/zhiyeyaoshi/index.html';
+    const DONATE_WECHAT_QR_URL = 'https://static.coren.xin/donate/wechat.jpg';
+    const DONATE_ALIPAY_QR_URL = 'https://static.coren.xin/donate/alipay.jpg';
+    const DONATE_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000;
+    const DONATE_KEY_DISMISSED = 'sclpa_donate_dismissed_forever';
+    const DONATE_KEY_LAST_SHOWN = 'sclpa_donate_last_shown_at';
 
     // --- 脚本全局状态 (Global States) ---
     let isServiceActive = GM_getValue('sclpa_service_active', true);
@@ -480,6 +487,7 @@ console.log(`[Script Init] Attempting to load Sichuan Licensed Pharmacist Contin
         } else {
             console.log('[Script] 全部考试处理完成，本批次均已通过。');
         }
+        if (!isAllInOneMode) maybeShowDonatePrompt('本批次考试已处理完成！');
     }
 
     /**
@@ -684,6 +692,7 @@ console.log(`[Script Init] Attempting to load Sichuan Licensed Pharmacist Contin
         if (!nextPhase) {
             stopAllInOneMode('所有阶段已完成');
             alert('✅ 全能托管已完成：专业课视频、公需课视频、公需课文章及两类考试均已处理完毕。');
+            maybeShowDonatePrompt('全能托管已处理完毕！');
             return true;
         }
 
@@ -712,6 +721,108 @@ console.log(`[Script Init] Attempting to load Sichuan Licensed Pharmacist Contin
     /**
      * Create the modern script control panel with tabs
      */
+    function openDonatePage() {
+        try { window.open(DONATE_PAGE_URL, '_blank', 'noopener,noreferrer'); } catch (_) { /* ignore */ }
+    }
+
+    function setDonateQrChannel(imgEl, fallbackEl, buttons, channel) {
+        const nextChannel = channel === 'alipay' ? 'alipay' : 'wechat';
+        buttons.forEach(btn => btn.classList.toggle('active', btn.dataset.channel === nextChannel));
+        if (fallbackEl) fallbackEl.hidden = true;
+        if (imgEl) {
+            imgEl.hidden = false;
+            const targetUrl = nextChannel === 'alipay' ? DONATE_ALIPAY_QR_URL : DONATE_WECHAT_QR_URL;
+            if (imgEl.getAttribute('src') !== targetUrl) {
+                imgEl.setAttribute('src', targetUrl);
+            }
+        }
+    }
+
+    function bindDonateQrFallback(imgEl, fallbackEl) {
+        if (!imgEl || !fallbackEl) return;
+        imgEl.addEventListener('error', () => {
+            if (!imgEl.getAttribute('src')) return;
+            imgEl.hidden = true;
+            fallbackEl.hidden = false;
+        });
+        imgEl.addEventListener('load', () => {
+            imgEl.hidden = false;
+            fallbackEl.hidden = true;
+        });
+    }
+
+    function mountDonateHelpControls(panel) {
+        const toggleBtn = panel.querySelector('#sclpa-help-donate-toggle');
+        const openBtn = panel.querySelector('#sclpa-help-donate-open');
+        const box = panel.querySelector('#sclpa-help-donate-box');
+        const img = panel.querySelector('#sclpa-help-donate-qr');
+        const fallback = panel.querySelector('#sclpa-help-donate-fallback');
+        const chButtons = [...panel.querySelectorAll('.sclpa-donate-ch-btn[data-donate-scope="help"]')];
+        bindDonateQrFallback(img, fallback);
+        chButtons.forEach(btn => {
+            btn.addEventListener('click', () => setDonateQrChannel(img, fallback, chButtons, btn.dataset.channel));
+        });
+        if (toggleBtn && box) {
+            toggleBtn.addEventListener('click', () => {
+                const willShow = box.hidden;
+                box.hidden = !willShow;
+                toggleBtn.textContent = willShow ? '收起收款码' : '展开收款码';
+                if (willShow && img && !img.getAttribute('src')) {
+                    setDonateQrChannel(img, fallback, chButtons, 'wechat');
+                }
+            });
+        }
+        if (openBtn) openBtn.addEventListener('click', openDonatePage);
+    }
+
+    function ensureDonatePromptCard() {
+        let card = document.getElementById('sclpa-donate-prompt-card');
+        if (card) return card;
+        card = document.createElement('div');
+        card.id = 'sclpa-donate-prompt-card';
+        card.setAttribute('role', 'dialog');
+        card.setAttribute('aria-label', '支持作者');
+        card.hidden = true;
+        card.innerHTML = '<div class="sclpa-donate-prompt-head"><div><div class="sclpa-donate-prompt-title" id="sclpa-donate-prompt-title">任务已完成！</div><div class="sclpa-donate-prompt-sub">长期适配与维护需要不少时间精力，觉得好用的话欢迎请作者喝杯咖啡（完全自愿）。</div></div><button type="button" class="sclpa-donate-close" id="sclpa-donate-prompt-close" aria-label="关闭">×</button></div><div class="sclpa-donate-qr-box"><div class="sclpa-donate-tabs"><button type="button" class="sclpa-donate-ch-btn active" data-donate-scope="prompt" data-channel="wechat">微信赞赏（推荐）</button><button type="button" class="sclpa-donate-ch-btn" data-donate-scope="prompt" data-channel="alipay">支付宝</button></div><div class="sclpa-donate-qr-wrap"><img id="sclpa-donate-prompt-qr" class="sclpa-donate-qr-img" alt="赞赏二维码"><div id="sclpa-donate-prompt-fallback" class="sclpa-donate-qr-fallback" hidden>二维码加载失败，可点击下方「独立赞赏页」查看。</div></div></div><div class="sclpa-donate-prompt-foot"><button type="button" class="sclpa-donate-btn" id="sclpa-donate-prompt-open">独立赞赏页 ↗</button><div class="sclpa-donate-foot-right"><button type="button" class="sclpa-donate-btn" id="sclpa-donate-prompt-later">稍后再说</button><button type="button" class="sclpa-donate-link-btn" id="sclpa-donate-prompt-dismiss">不再提示</button></div></div>';
+        const img = card.querySelector('#sclpa-donate-prompt-qr');
+        const fallback = card.querySelector('#sclpa-donate-prompt-fallback');
+        const chButtons = [...card.querySelectorAll('.sclpa-donate-ch-btn[data-donate-scope="prompt"]')];
+        bindDonateQrFallback(img, fallback);
+        chButtons.forEach(btn => {
+            btn.addEventListener('click', () => setDonateQrChannel(img, fallback, chButtons, btn.dataset.channel));
+        });
+        card.querySelector('#sclpa-donate-prompt-close').addEventListener('click', () => { card.hidden = true; });
+        card.querySelector('#sclpa-donate-prompt-later').addEventListener('click', () => { card.hidden = true; });
+        card.querySelector('#sclpa-donate-prompt-open').addEventListener('click', openDonatePage);
+        card.querySelector('#sclpa-donate-prompt-dismiss').addEventListener('click', () => {
+            try { GM_setValue(DONATE_KEY_DISMISSED, true); } catch (_) { /* ignore */ }
+            card.hidden = true;
+        });
+        if (document.body) document.body.appendChild(card);
+        return card;
+    }
+
+    function maybeShowDonatePrompt(summaryText) {
+        if (!document.body) return false;
+        try {
+            if (GM_getValue(DONATE_KEY_DISMISSED, false)) return false;
+            const lastShownAt = Number(GM_getValue(DONATE_KEY_LAST_SHOWN, 0)) || 0;
+            if (Date.now() - lastShownAt < DONATE_COOLDOWN_MS) return false;
+            GM_setValue(DONATE_KEY_LAST_SHOWN, Date.now());
+        } catch (_) {
+            return false;
+        }
+        const card = ensureDonatePromptCard();
+        const title = card.querySelector('#sclpa-donate-prompt-title');
+        if (title) title.textContent = summaryText || '任务已完成！';
+        const img = card.querySelector('#sclpa-donate-prompt-qr');
+        const fallback = card.querySelector('#sclpa-donate-prompt-fallback');
+        const chButtons = [...card.querySelectorAll('.sclpa-donate-ch-btn[data-donate-scope="prompt"]')];
+        setDonateQrChannel(img, fallback, chButtons, 'wechat');
+        card.hidden = false;
+        return true;
+    }
+
     function createModeSwitcherPanel() {
         if (isModePanelCreated) {
             console.log('[Script] Mode switcher panel already created, skipping.');
@@ -1224,6 +1335,31 @@ console.log(`[Script Init] Attempting to load Sichuan Licensed Pharmacist Contin
                 #mode-switcher-panel.collapsed #mode-switcher-content {
                     display: none;
                 }
+
+                .sclpa-donate-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+                .sclpa-donate-small-btn { border: 1px solid #d0d7de; background: #fff; color: #0078D4; border-radius: 6px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
+                .sclpa-donate-small-btn:hover { background: #f0f7ff; border-color: #0078D4; }
+                .sclpa-donate-qr-box { margin: 8px 0; padding: 10px; border: 1px solid #e1e4e8; border-radius: 8px; background: #fafbfc; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+                .sclpa-donate-qr-box[hidden], #sclpa-donate-prompt-card[hidden], #sclpa-donate-prompt-card [hidden], .sclpa-donate-qr-fallback[hidden] { display: none !important; }
+                .sclpa-donate-tabs { display: flex; width: 100%; gap: 4px; padding: 3px; border-radius: 7px; background: #eef1f4; border: 1px solid #dce2e8; }
+                .sclpa-donate-ch-btn { flex: 1; border: 0; background: transparent; color: #57606a; font-size: 12px; font-weight: 600; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
+                .sclpa-donate-ch-btn.active { background: #fff; color: #0078D4; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+                .sclpa-donate-qr-wrap { width: 172px; height: 172px; background: #fff; border: 1px solid #dce2e8; border-radius: 8px; padding: 6px; display: flex; align-items: center; justify-content: center; overflow: hidden; box-sizing: border-box; }
+                .sclpa-donate-qr-img { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 4px; }
+                .sclpa-donate-qr-fallback { font-size: 11px; color: #57606a; text-align: center; line-height: 1.5; padding: 6px; }
+                #sclpa-donate-prompt-card { position: fixed; left: 18px; bottom: 18px; z-index: 2147483644; width: min(308px, calc(100vw - 24px)); background: #fff; color: #24292f; border: 1px solid #d0d7de; border-radius: 12px; padding: 13px 14px 12px; box-shadow: 0 14px 38px rgba(0,0,0,0.16); display: flex; flex-direction: column; gap: 8px; font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; box-sizing: border-box; }
+                #sclpa-donate-prompt-card * { box-sizing: border-box; }
+                .sclpa-donate-prompt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+                .sclpa-donate-prompt-title { font-size: 13.5px; font-weight: 700; color: #24292f; line-height: 1.35; }
+                .sclpa-donate-prompt-sub { font-size: 11.5px; color: #57606a; line-height: 1.45; margin-top: 2px; }
+                .sclpa-donate-close { border: 0; background: transparent; color: #57606a; font-size: 18px; line-height: 1; padding: 0 2px; cursor: pointer; }
+                .sclpa-donate-close:hover { color: #24292f; }
+                .sclpa-donate-prompt-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+                .sclpa-donate-foot-right { display: flex; align-items: center; gap: 4px; }
+                .sclpa-donate-btn { border: 1px solid #d0d7de; background: #f0f7ff; color: #0078D4; border-radius: 7px; padding: 5px 9px; font: inherit; font-size: 11.5px; cursor: pointer; }
+                .sclpa-donate-btn:hover { background: #e1effe; }
+                .sclpa-donate-link-btn { border: 0; background: transparent; color: #57606a; font: inherit; font-size: 11px; padding: 4px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+                .sclpa-donate-link-btn:hover { color: #24292f; }
             `);
 
             const panel = document.createElement('div');
@@ -1386,6 +1522,25 @@ console.log(`[Script Init] Attempting to load Sichuan Licensed Pharmacist Contin
                                     <li>问题反馈：在 脚本猫 或 GitHub 提交 Issue</li>
                                 </ul>
                             </div>
+
+                            <div class="tutorial-section">
+                                <h4>赞助支持作者</h4>
+                                <p>完全自愿、金额随意，所有功能永久免费开源。如果脚本帮你省下了时间，欢迎请作者喝杯咖啡支持持续适配与维护。</p>
+                                <div class="sclpa-donate-actions">
+                                    <button type="button" id="sclpa-help-donate-toggle" class="sclpa-donate-small-btn">展开收款码</button>
+                                    <button type="button" id="sclpa-help-donate-open" class="sclpa-donate-small-btn">独立赞赏页 ↗</button>
+                                </div>
+                                <div id="sclpa-help-donate-box" class="sclpa-donate-qr-box" hidden>
+                                    <div class="sclpa-donate-tabs">
+                                        <button type="button" class="sclpa-donate-ch-btn active" data-donate-scope="help" data-channel="wechat">微信赞赏（推荐）</button>
+                                        <button type="button" class="sclpa-donate-ch-btn" data-donate-scope="help" data-channel="alipay">支付宝</button>
+                                    </div>
+                                    <div class="sclpa-donate-qr-wrap">
+                                        <img id="sclpa-help-donate-qr" class="sclpa-donate-qr-img" alt="赞赏二维码">
+                                        <div id="sclpa-help-donate-fallback" class="sclpa-donate-qr-fallback" hidden>二维码加载失败，请点击上方「独立赞赏页」查看。</div>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1393,6 +1548,7 @@ console.log(`[Script Init] Attempting to load Sichuan Licensed Pharmacist Contin
             
             if (document.body) {
                 document.body.appendChild(panel);
+                mountDonateHelpControls(panel);
                 console.log('[Script] Modern Mode Switcher Panel appended to body.');
             } else {
                 console.error('[Script Error] document.body is not available when trying to append Mode Switcher Panel.');

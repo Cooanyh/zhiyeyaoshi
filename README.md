@@ -55,7 +55,22 @@
 
 本脚本永久免费开源、所有功能无任何限制。如果它帮你节省了时间，或者希望支持持续的平台改版适配与维护，欢迎自愿支持：
 
-- [请作者喝杯咖啡（微信赞赏码 / 支付宝）](https://static.coren.xin/donate/zhiyeyaoshi/index.html)
+<div align="center">
+<table>
+  <tr>
+    <td align="center">
+      <img src="https://static.coren.xin/donate/wechat.jpg" width="200" alt="微信赞赏码" /><br />
+      <b>微信赞赏码（推荐）</b>
+    </td>
+    <td align="center">
+      <img src="https://static.coren.xin/donate/alipay.jpg" width="200" alt="支付宝收款码" /><br />
+      <b>支付宝收款码</b>
+    </td>
+  </tr>
+</table>
+</div>
+
+- [请作者喝杯咖啡 · 独立赞赏页](https://static.coren.xin/donate/zhiyeyaoshi/index.html)（支持移动端切换与点击放大）
 - 也可以通过点个 [GitHub Star](https://github.com/Cooanyh/zhiyeyaoshi) 或在 [ScriptCat 发布页 (#3660)](https://scriptcat.org/zh-CN/script-show-page/3660) 写条好评支持项目。
 
 ## 使用边界与许可

@@ -1,4 +1,4 @@
-# 四川省执业药师继续教育 · 主脚本 (1.4.0)
+# 四川省执业药师继续教育 · 主脚本 (1.4.1)
 
 适用于 `www.sclpa.cn` 与 `zyys.ihehang.com`，提供课程导航、视频播放控制、文章完成状态检测、本地题库和 AI 答题辅助。支持 ScriptCat（脚本猫）和 Tampermonkey。
 
@@ -149,6 +149,13 @@ AI 答案可能出错，自动纠错不保证通过考试。请核对平台结�
 - 使用的脚本名称、版本、浏览器和脚本管理器版本。
 - 所在平台、页面类型、复现步骤，以及预期和实际结果。
 - 隐藏个人信息后的截图或控制台报错。请勿提供密码、API Key、Cookie 或登录凭据。
+
+## 赞助支持
+
+本脚本永久免费开源、所有功能无任何限制。如果它帮你节省了时间，或者希望支持持续的平台改版适配与维护，欢迎自愿支持：
+
+- [请作者喝杯咖啡（微信赞赏码 / 支付宝）](https://static.coren.xin/donate/zhiyeyaoshi/index.html)
+- 也可以通过点个 [GitHub Star](https://github.com/Cooanyh/zhiyeyaoshi) 或在 [ScriptCat 发布页 (#3660)](https://scriptcat.org/zh-CN/script-show-page/3660) 写条好评支持项目。
 
 ## 使用边界与许可
 
